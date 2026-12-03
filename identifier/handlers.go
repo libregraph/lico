@@ -406,6 +406,10 @@ func (i *Identifier) handleHello(rw http.ResponseWriter, req *http.Request) {
 
 	addNoCacheResponseHeaders(rw.Header())
 
+	record := NewRecord(req, i.Config.Config)
+	record.HelloRequest = &r
+	req = req.WithContext(NewRecordContext(konnect.NewRequestContext(req.Context(), req), record))
+
 	response, err := i.writeHelloResponse(rw, req, &r, nil)
 	if err != nil {
 		i.logger.WithError(err).Debugln("rejecting identifier hello request")

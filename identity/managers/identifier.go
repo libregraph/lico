@@ -170,6 +170,9 @@ func (im *IdentifierIdentityManager) Authenticate(ctx context.Context, rw http.R
 		return im.authenticateSignedLogin(ctx, rw, req, ar)
 	}
 
+	record := identifier.NewRecord(req, im.identifier.Config.Config)
+	ctx = identifier.NewRecordContext(ctx, record)
+
 	u, _ := im.identifier.GetUserFromLogonCookie(ctx, req, ar.MaxAge, true)
 
 	if u != nil {
@@ -239,9 +242,7 @@ func (im *IdentifierIdentityManager) Authenticate(ctx context.Context, rw http.R
 		}
 
 		if user != nil {
-			record := identifier.NewRecord(req, im.identifier.Config.Config)
 			record.IdentifiedUser = user.IdentifiedUser
-			ctx = identifier.NewRecordContext(ctx, record)
 
 			// Inject required scopes into request.
 			for scope, ok := range user.RequiredScopes() {
