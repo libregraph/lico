@@ -229,9 +229,13 @@ func (i *Identifier) handleLogon(rw http.ResponseWriter, req *http.Request) {
 			}
 		}
 
+		// Only a client which is valid for the hello request is passed on as
+		// the audience.
 		audience := ""
-		if r.Hello != nil {
-			audience = r.Hello.ClientID
+		if r.Hello != nil && r.Hello.ClientID != "" && r.Hello.RedirectURI != nil {
+			if _, clientErr := i.clients.Lookup(req.Context(), r.Hello.ClientID, "", r.Hello.RedirectURI, "", true); clientErr == nil {
+				audience = r.Hello.ClientID
+			}
 		}
 
 		if paramSize < 3 {
