@@ -539,7 +539,16 @@ func (i *Identifier) GetUserFromLogonCookie(ctx context.Context, req *http.Reque
 			user.sessionRef = &sessionRef
 			// Ensure the session is still valid, by refreshing it.
 			if refreshSession {
-				err = i.backend.RefreshSession(ctx, user.Subject(), &sessionRef, userClaims)
+				refreshCtx := ctx
+				if record, ok := FromRecordContext(ctx); ok {
+					// Tell the backend when the user logged on. The user goes
+					// into a copy of the record, as it is not yet known to be
+					// the user of the request.
+					userRecord := *record
+					userRecord.IdentifiedUser = user
+					refreshCtx = NewRecordContext(ctx, &userRecord)
+				}
+				err = i.backend.RefreshSession(refreshCtx, user.Subject(), &sessionRef, userClaims)
 				if err != nil {
 					// Ignore logons which fail session refresh.
 					return nil, nil
