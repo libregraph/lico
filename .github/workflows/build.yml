@@ -22,8 +22,11 @@ jobs:
       with:
         bun-version-file: identifier/.bun-version
 
+    # Findings do not fail pushes and pull requests, the step still shows them.
+    # The scheduled run keeps failing on them, so a new advisory gets noticed.
     - name: Audit identifier dependencies
       working-directory: identifier
+      continue-on-error: ${{ github.event_name != 'schedule' }}
       run: bun run audit
 
   build:
