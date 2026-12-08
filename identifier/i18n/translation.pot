@@ -46,13 +46,13 @@ msgstr ""
 msgid "Next"
 msgstr ""
 
-#. From: konnect##login##secondFactor##headline
-#: konnect##login##secondFactor##headline
+#. From: konnect##login##secondFactor##totp##headline
+#: konnect##login##secondFactor##totp##headline
 msgid "Two-factor authentication"
 msgstr ""
 
-#. From: konnect##login##secondFactor##text
-#: konnect##login##secondFactor##text
+#. From: konnect##login##secondFactor##totp##text
+#: konnect##login##secondFactor##totp##text
 msgid "Enter the code from your authenticator app."
 msgstr ""
 

@@ -28,7 +28,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-jose/go-jose/v3/jwt"
 	"github.com/sirupsen/logrus"
 
 	"github.com/libregraph/lico/config"
@@ -39,6 +41,7 @@ import (
 
 const (
 	testAlice       = "alice"
+	testAliceID     = "id-alice"
 	testBob         = "bob"
 	testPassword    = "secret"
 	testCode        = "123456"
@@ -63,6 +66,7 @@ func (u *secondFactorTestUser) RequiredScopes() []string              { return n
 type secondFactorTestBackend struct {
 	backends.Backend
 	destroyedSessions []string
+	refreshedSessions []string
 }
 
 func (b *secondFactorTestBackend) Logon(_ context.Context, _, username, password string) (success bool, userID, sessionRef *string, user backends.UserFromBackend, err error) {
@@ -80,6 +84,16 @@ func (b *secondFactorTestBackend) GetUser(_ context.Context, userID string, _ *s
 
 func (b *secondFactorTestBackend) DestroySession(_ context.Context, sessionRef *string) error {
 	b.destroyedSessions = append(b.destroyedSessions, *sessionRef)
+	return nil
+}
+
+func (b *secondFactorTestBackend) RefreshSession(_ context.Context, _ string, sessionRef *string, _ map[string]interface{}) error {
+	for _, destroyed := range b.destroyedSessions {
+		if destroyed == *sessionRef {
+			return errors.New("session is gone")
+		}
+	}
+	b.refreshedSessions = append(b.refreshedSessions, *sessionRef)
 	return nil
 }
 
@@ -208,10 +222,10 @@ func TestLogonWithSecondFactor(t *testing.T) {
 		destroyed    bool
 	}{
 		{"wrong password", []string{testAlice, "wrong", "1"}, totp(testCode), http.StatusNoContent, "", false, false},
-		{"no response", []string{testAlice, testPassword, "1"}, nil, http.StatusOK, SecondFactorRequired, false, true},
-		{"wrong code", []string{testAlice, testPassword, "1"}, totp("000000"), http.StatusOK, SecondFactorInvalid, false, true},
-		{"unknown type", []string{testAlice, testPassword, "1"}, &SecondFactorResponse{Type: "sms", Value: []byte(testCode)}, http.StatusOK, SecondFactorInvalid, false, true},
-		{"locked", []string{testAlice, testPassword, "1"}, totp(testLockedInput), http.StatusOK, SecondFactorLocked, false, true},
+		{"no response", []string{testAlice, testPassword, "1"}, nil, http.StatusOK, SecondFactorRequired, false, false},
+		{"wrong code", []string{testAlice, testPassword, "1"}, totp("000000"), http.StatusOK, SecondFactorInvalid, false, false},
+		{"unknown type", []string{testAlice, testPassword, "1"}, &SecondFactorResponse{Type: "sms", Value: []byte(testCode)}, http.StatusOK, SecondFactorInvalid, false, false},
+		{"locked", []string{testAlice, testPassword, "1"}, totp(testLockedInput), http.StatusOK, SecondFactorLocked, false, false},
 		{"right code", []string{testAlice, testPassword, "1"}, totp(testCode), http.StatusOK, "", true, false},
 		{"user without second factor", []string{testBob, testPassword, "1"}, nil, http.StatusOK, "", true, false},
 		{"user without second factor ignores a response", []string{testBob, testPassword, "1"}, totp(testCode), http.StatusOK, "", true, false},
@@ -277,6 +291,9 @@ func checkLogonReply(t *testing.T, response *LogonResponse, success bool, result
 	}
 	if response.Hello != nil {
 		t.Errorf("hello sent before the second factor was passed")
+	}
+	if response.SecondFactor.Ticket == "" {
+		t.Errorf("no ticket for the next attempt")
 	}
 }
 
@@ -415,5 +432,157 @@ func TestLogonSecondFactorFailsClosed(t *testing.T) {
 				t.Errorf("reply = %+v, want an invalid second factor", response.SecondFactor)
 			}
 		})
+	}
+}
+
+// secondFactorTicketFor logs alice on with her password and returns the ticket
+// of the second factor reply.
+func secondFactorTicketFor(t *testing.T, i *Identifier) string {
+	t.Helper()
+	res := secondFactorTestLogon(i, nil, testAlice, testPassword, ModeLogonUsernamePassword)
+	defer res.Body.Close()
+	response := readLogonResponse(t, res)
+	if response.SecondFactor == nil || response.SecondFactor.Ticket == "" {
+		t.Fatalf("no second factor ticket: %+v", response)
+	}
+	return response.SecondFactor.Ticket
+}
+
+func TestLogonSecondFactorTicket(t *testing.T) {
+	t.Run("the right code passes without the password", func(t *testing.T) {
+		i, backend := newSecondFactorTestIdentifier(t, &secondFactorTestVerifier{})
+		ticket := secondFactorTicketFor(t, i)
+
+		res := secondFactorTestLogon(i, totp(testCode), testAlice, ticket, ModeLogonSecondFactorTicket)
+		defer res.Body.Close()
+
+		if !hasLogonCookie(res) || !readLogonResponse(t, res).Success {
+			t.Fatalf("logon with ticket and right code failed")
+		}
+		if len(backend.destroyedSessions) != 0 {
+			t.Errorf("backend session destroyed: %v", backend.destroyedSessions)
+		}
+		if strings.Join(backend.refreshedSessions, ",") != "session-alice" {
+			t.Errorf("backend session not checked: %v", backend.refreshedSessions)
+		}
+	})
+
+	t.Run("a wrong code returns the same ticket", func(t *testing.T) {
+		i, _ := newSecondFactorTestIdentifier(t, &secondFactorTestVerifier{})
+		ticket := secondFactorTicketFor(t, i)
+
+		res := secondFactorTestLogon(i, totp("000000"), testAlice, ticket, ModeLogonSecondFactorTicket)
+		defer res.Body.Close()
+
+		response := readLogonResponse(t, res)
+		if hasLogonCookie(res) || response.SecondFactor == nil || response.SecondFactor.Result != SecondFactorInvalid {
+			t.Fatalf("wrong code not refused: %+v", response)
+		}
+		if response.SecondFactor.Ticket != ticket {
+			t.Errorf("ticket changed, so its time could be extended")
+		}
+	})
+
+}
+
+func TestLogonSecondFactorTicketRefused(t *testing.T) {
+	t.Run("without a response", func(t *testing.T) {
+		i, _ := newSecondFactorTestIdentifier(t, &secondFactorTestVerifier{})
+		ticket := secondFactorTicketFor(t, i)
+
+		res := secondFactorTestLogon(i, nil, testAlice, ticket, ModeLogonSecondFactorTicket)
+		defer res.Body.Close()
+
+		if response := readLogonResponse(t, res); hasLogonCookie(res) || response.SecondFactor.Result != SecondFactorRequired {
+			t.Fatalf("ticket without response passed: %+v", response)
+		}
+	})
+
+	t.Run("for another client", func(t *testing.T) {
+		i, _ := newSecondFactorTestIdentifier(t, &secondFactorTestVerifier{})
+		ticket := secondFactorTicketFor(t, i)
+		if i.userFromSecondFactorTicket(context.Background(), ticket, testAlice, "other-client") != nil {
+			t.Errorf("ticket accepted for another client")
+		}
+		if i.userFromSecondFactorTicket(context.Background(), ticket, "ALICE", "") == nil {
+			t.Errorf("ticket refused for the same username in other case")
+		}
+	})
+
+	t.Run("when the backend session is gone", func(t *testing.T) {
+		i, backend := newSecondFactorTestIdentifier(t, &secondFactorTestVerifier{})
+		ticket := secondFactorTicketFor(t, i)
+		backend.destroyedSessions = append(backend.destroyedSessions, "session-alice")
+
+		res := secondFactorTestLogon(i, totp(testCode), testAlice, ticket, ModeLogonSecondFactorTicket)
+		defer res.Body.Close()
+
+		if res.StatusCode != http.StatusNoContent || hasLogonCookie(res) {
+			t.Errorf("status = %d, want a plain refusal", res.StatusCode)
+		}
+	})
+}
+
+func TestLogonSecondFactorTicketTampered(t *testing.T) {
+	for name, tamper := range map[string]func(i *Identifier, ticket string) (username, value string){
+		"another user": func(_ *Identifier, ticket string) (string, string) { return testBob, ticket },
+		"changed": func(_ *Identifier, ticket string) (string, string) {
+			return testAlice, ticket[:len(ticket)-4] + "AAAA"
+		},
+		"not a ticket": func(_ *Identifier, _ string) (string, string) { return testAlice, testPassword },
+		"expired": func(i *Identifier, _ string) (string, string) {
+			past := time.Now().Add(-secondFactorTicketMaxAge - time.Minute)
+			expired, _ := jwt.Encrypted(i.encrypter).Claims(jwt.Claims{
+				Issuer: i.backend.Name(), Audience: secondFactorTicketAudience, Subject: testAliceID,
+				IssuedAt: jwt.NewNumericDate(past), Expiry: jwt.NewNumericDate(past.Add(secondFactorTicketMaxAge)),
+			}).Claims(&secondFactorTicketClaims{Username: testAlice}).CompactSerialize()
+			return testAlice, expired
+		},
+		"a logon cookie": func(i *Identifier, _ string) (string, string) {
+			cookie, _ := jwt.Encrypted(i.encrypter).Claims(jwt.Claims{
+				Issuer: i.backend.Name(), Audience: audienceMarker, Subject: testAliceID,
+				Expiry: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+			}).Claims(&secondFactorTicketClaims{Username: testAlice}).CompactSerialize()
+			return testAlice, cookie
+		},
+	} {
+		t.Run("when "+name, func(t *testing.T) {
+			i, _ := newSecondFactorTestIdentifier(t, &secondFactorTestVerifier{})
+			username, value := tamper(i, secondFactorTicketFor(t, i))
+
+			res := secondFactorTestLogon(i, totp(testCode), username, value, ModeLogonSecondFactorTicket)
+			defer res.Body.Close()
+
+			if res.StatusCode != http.StatusNoContent || hasLogonCookie(res) {
+				t.Errorf("status = %d, want a plain refusal", res.StatusCode)
+			}
+		})
+	}
+
+}
+
+// secondFactorBackend is a backend which provides the second factor itself.
+type secondFactorBackend struct {
+	*secondFactorTestBackend
+	*secondFactorTestVerifier
+}
+
+func TestLogonSecondFactorOfTheBackend(t *testing.T) {
+	newIdentifier := func(t *testing.T, configured SecondFactor) *Identifier {
+		i, testBackend := newSecondFactorTestIdentifier(t, configured)
+		i.backend = &secondFactorBackend{testBackend, &secondFactorTestVerifier{}}
+		return i
+	}
+
+	res := secondFactorTestLogon(newIdentifier(t, nil), nil, testAlice, testPassword, ModeLogonUsernamePassword)
+	defer res.Body.Close()
+	if response := readLogonResponse(t, res); response.SecondFactor == nil || hasLogonCookie(res) {
+		t.Errorf("second factor of the backend not asked: %+v", response)
+	}
+
+	res = secondFactorTestLogon(newIdentifier(t, fixedSecondFactor(SecondFactorValid)), totp("000000"), testAlice, testPassword, ModeLogonUsernamePassword)
+	defer res.Body.Close()
+	if !hasLogonCookie(res) {
+		t.Errorf("configured second factor does not take precedence over the backend")
 	}
 }

@@ -18,7 +18,12 @@ import InputAdornment from "@mui/material/InputAdornment";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 
-import { advanceLogonFlow, executeLogonIfFormValid, totpSecondFactor } from "../../actions/login";
+import {
+  advanceLogonFlow,
+  executeLogonIfFormValid,
+  executeSecondFactorIfFormValid,
+  totpSecondFactor,
+} from "../../actions/login";
 import BusyButton from "../../components/BusyButton";
 import Loading from "../../components/Loading";
 import RedirectWithQuery from "../../components/RedirectWithQuery";
@@ -160,17 +165,21 @@ function Login() {
   const handleNextClick = (event: React.SyntheticEvent) => {
     event.preventDefault();
 
-    const options = secondFactor ? { secondFactor: totpSecondFactor(code) } : {};
-    dispatch(executeLogonIfFormValid(withAsciiDomain(username), password, false, options)).then((response) => {
+    const logon = secondFactor
+      ? executeSecondFactorIfFormValid(withAsciiDomain(username), secondFactor.ticket, totpSecondFactor(code))
+      : executeLogonIfFormValid(withAsciiDomain(username), password, false);
+    dispatch(logon).then((response) => {
       if (response.success) {
         dispatch(advanceLogonFlow(response.success, nav));
         return;
       }
 
-      // The second step is left by passing it or going back. A code is single
-      // use, so a wrong one is not left in the field.
+      // The second step is left by passing it or going back. Its ticket stands
+      // in for the password, which is not kept. A code is single use, so a
+      // wrong one is not left in the field.
       if (response.secondFactor) {
         setSecondFactor(response.secondFactor);
+        setPassword("");
         setCode("");
       }
     });

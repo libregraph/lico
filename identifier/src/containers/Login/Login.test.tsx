@@ -417,7 +417,7 @@ describe("Login", () => {
               success: false,
               state: sent.state,
               hello: null,
-              second_factor: { result: answer.result, methods: answer.methods ?? totp },
+              second_factor: { result: answer.result, methods: answer.methods ?? totp, ticket: "ticket-1" },
             }
           : { success: true, state: sent.state, hello: null };
         return Promise.resolve(
@@ -444,7 +444,7 @@ describe("Login", () => {
       expect(screen.getByRole("button", { name: "Verify" })).toBeInTheDocument();
     });
 
-    it("sends the username and the password again together with the code", async () => {
+    it("sends the code with the ticket instead of the password", async () => {
       replyInTurn(required, { status: 200 });
       renderLogin();
 
@@ -453,7 +453,8 @@ describe("Login", () => {
 
       await waitFor(() => expect(logonBodies()).toHaveLength(2));
       expect(logonBodies()[0]).not.toHaveProperty("second_factor");
-      expect(logonBodies()[1].params).toEqual(["user1@example.test", "secret123", "1"]);
+      expect(logonBodies()[1].params).toEqual(["user1@example.test", "ticket-1", "2"]);
+      expect(JSON.stringify(logonBodies()[1])).not.toContain("secret123");
       expect(logonBodies()[1].second_factor).toEqual({ type: "totp", value: btoa("123456") });
     });
 

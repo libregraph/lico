@@ -677,13 +677,16 @@ paths:
         authorization scoping. A successful response embeds the same payload `hello` would
         have returned.
 
-        When the application embedding the identifier provides a second factor, it is asked
-        only after the backend accepted the password in mode `1`. For a user with a second
-        factor the logon then also needs a valid `second_factor` response. Without one the
-        reply is a 200 with `success: false`, no session cookie and a `second_factor` member
-        naming the result and the methods the user can use. A wrong password is still
-        answered with 204 and never reveals whether a user has a second factor. Limiting
-        attempts is up to the application, the identifier does not count them.
+        When the application embedding the identifier, or its backend, provides a second
+        factor, it is asked only after the backend accepted the password in mode `1`. For a
+        user with a second factor the logon then also needs a valid `second_factor` response.
+        Without one the reply is a 200 with `success: false`, no session cookie and a
+        `second_factor` member naming the result, the methods the user can use and a ticket.
+        The response is then sent in mode `2` with the ticket in place of the password, so
+        the password is neither kept by the web app nor checked by the backend again. A
+        wrong password is still answered with 204 and never reveals whether a user has a
+        second factor. Limiting attempts is up to the application, the identifier does not
+        count them.
       operationId: logon
       parameters:
         - $ref: '#/components/parameters/XSRFHeader'
@@ -1829,7 +1832,7 @@ components:
           allOf:
             - $ref: '#/components/schemas/SecondFactorResponse'
           description: |
-            Optional, mode `1` only. The response to one of the methods a previous reply
+            Optional, modes `1` and `2`. The response to one of the methods a previous reply
             offered in `second_factor.methods`. Ignored for a user without a second factor.
 
     LogonResponse:
@@ -1856,8 +1859,15 @@ components:
 
     SecondFactorState:
       type: object
-      required: [result, methods]
+      required: [result, methods, ticket]
       properties:
+        ticket:
+          type: string
+          description: |
+            Sent in place of the password in mode `2`. Encrypted by the identifier, opaque to
+            the web app, bound to the user and the client, and valid for 5 minutes from the
+            accepted password; a refused response returns the same ticket. The backend
+            session of the accepted password is kept for it.
         result:
           type: string
           enum: [required, invalid, locked]
@@ -2081,14 +2091,17 @@ components:
 
     LogonMode:
       type: string
-      enum: ["0", "1"]
+      enum: ["0", "1", "2"]
       description: |
-        Third element of `LogonRequest.params`. These two values are exhaustive.
+        Third element of `LogonRequest.params`. These values are exhaustive.
 
         - `"0"` — re-confirm the **already signed-in** user. Requires an empty password and a
           username equal to the current session's user; succeeds only then. Used by the
           account selection screen. It does not authenticate anyone new.
         - `"1"` — validate username and password against the identity backend.
+        - `"2"` — continue a mode `"1"` logon which needs a second factor: the second element
+          is the `second_factor.ticket` of its reply instead of the password, and
+          `second_factor` carries the response. An invalid or expired ticket yields a 204.
 
         Any other value is logged and treated as unsupported, yielding a 204.
       example: "1"
