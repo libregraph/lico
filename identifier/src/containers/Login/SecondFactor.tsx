@@ -6,6 +6,7 @@ import DialogContent from "@mui/material/DialogContent";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 
+import { SecondFactorTypeTOTP } from "../../actions/login";
 import BusyButton from "../../components/BusyButton";
 import RequestError from "../../components/RequestError";
 import { ErrorMessage } from "../../errors";
@@ -30,13 +31,22 @@ function SecondFactor({ code, onCodeChange, onSubmit, onBack }: SecondFactorProp
 
   const { t } = useTranslation();
 
+  // What to ask for, by the type of the method. Only TOTP can be entered here
+  // so far, a WebAuthn step would add its own texts.
+  const texts = {
+    totp: {
+      headline: t("konnect.login.secondFactor.totp.headline", "Two-factor authentication"),
+      text: t("konnect.login.secondFactor.totp.text", "Enter the code from your authenticator app."),
+    },
+  }[SecondFactorTypeTOTP];
+
   return (
     <DialogContent>
       <Typography variant="h5" component="h3" gutterBottom>
-        {t("konnect.login.secondFactor.headline", "Two-factor authentication")}
+        {texts.headline}
       </Typography>
       <Typography variant="body2" gutterBottom>
-        {t("konnect.login.secondFactor.text", "Enter the code from your authenticator app.")}
+        {texts.text}
       </Typography>
 
       <form action="" onSubmit={onSubmit}>
@@ -50,6 +60,9 @@ function SecondFactor({ code, onCodeChange, onSubmit, onBack }: SecondFactorProp
             htmlInput: {
               autoCapitalize: "off",
               spellCheck: "false",
+              // Digits on mobile keyboards, spaces as some apps show them.
+              inputMode: "numeric",
+              pattern: "[0-9 ]*",
             },
           }}
           value={code}

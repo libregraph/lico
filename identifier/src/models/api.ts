@@ -139,9 +139,14 @@ export interface SecondFactorMethod {
   data?: string;
 }
 
+/*
+ * The ticket stands in for the password when the response is sent, so the
+ * password does not have to be kept.
+ */
 export interface SecondFactorState {
   result: SecondFactorResult;
   methods: SecondFactorMethod[];
+  ticket: string;
 }
 
 /*

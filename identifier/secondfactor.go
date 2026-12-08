@@ -19,6 +19,11 @@ package identifier
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/go-jose/go-jose/v3/jwt"
 )
 
 // Types of second factors the identifier web app knows. Others can be offered,
@@ -63,13 +68,18 @@ type SecondFactorResponse struct {
 }
 
 // SecondFactorState tells the web app that a logon needs a second factor and
-// which methods the user can use for it.
+// which methods the user can use for it. The response is sent with the
+// ticket in place of the password (ModeLogonSecondFactorTicket), so the web
+// app does not need to keep the password.
 type SecondFactorState struct {
 	Result  SecondFactorResult   `json:"result"`
 	Methods []SecondFactorMethod `json:"methods"`
+	Ticket  string               `json:"ticket"`
 }
 
 // SecondFactor is an optional second step of the username and password logon.
+// It is set in the identifier configuration, or implemented by the backend.
+// The configuration takes precedence.
 //
 // The identifier has no storage of its own. Everything about a second factor
 // comes from the implementation: which methods a user has, the data a method
@@ -98,27 +108,70 @@ type SecondFactor interface {
 	VerifySecondFactor(ctx context.Context, userID, username string, response *SecondFactorResponse) (SecondFactorResult, error)
 }
 
+// secondFactorTicketMaxAge is how long a ticket of a logon whose password was
+// accepted can be used to pass its second factor. Afterwards the password is
+// needed again.
+const secondFactorTicketMaxAge = 5 * time.Minute
+
+// secondFactorTicketAudience keeps tickets and logon cookies apart, although
+// both are encrypted with the same key.
+var secondFactorTicketAudience = jwt.Audience{"lico-second-factor-ticket"}
+
+// Claims of a second factor ticket, besides the registered ones.
+type secondFactorTicketClaims struct {
+	Username     string                 `json:"un"`
+	ClientID     string                 `json:"cid,omitempty"`
+	SessionRef   *string                `json:"sid,omitempty"`
+	LockedScopes []string               `json:"lscp,omitempty"`
+	Claims       map[string]interface{} `json:"bc,omitempty"`
+}
+
+// secondFactor returns the second factor of the configuration, or of the
+// backend when it provides one, or nil.
+func (i *Identifier) secondFactor() SecondFactor {
+	if i.Config.SecondFactor != nil {
+		return i.Config.SecondFactor
+	}
+	secondFactor, _ := i.backend.(SecondFactor)
+	return secondFactor
+}
+
 // checkSecondFactor returns nil when the logon of a user whose password was
 // accepted may proceed. Otherwise it returns what the web app needs to ask for
-// the second factor, and the session the backend opened for the password is
-// destroyed, as nothing may use it before the second factor was passed.
-func (i *Identifier) checkSecondFactor(ctx context.Context, user *IdentifiedUser, response *SecondFactorResponse) (*SecondFactorState, error) {
-	if user == nil || i.Config.SecondFactor == nil {
+// the second factor, with a ticket for the next attempt: the one given, or a
+// new one for a logon with the password. The session the backend opened for
+// the password stays, the ticket refers to it. It is destroyed when the
+// second factor cannot be checked.
+func (i *Identifier) checkSecondFactor(ctx context.Context, user *IdentifiedUser, response *SecondFactorResponse, clientID, ticket string) (*SecondFactorState, error) {
+	secondFactor := i.secondFactor()
+	if user == nil || secondFactor == nil {
 		return nil, nil
 	}
 
-	state, err := i.secondFactorState(ctx, user, response)
-	if (err != nil || state != nil) && user.SessionRef() != nil {
-		if destroyErr := i.backend.DestroySession(ctx, user.SessionRef()); destroyErr != nil {
-			i.logger.WithError(destroyErr).Debugln("identifier failed to destroy backend session before second factor")
+	state, err := secondFactorState(ctx, secondFactor, user, response)
+	if err == nil && state != nil {
+		state.Ticket = ticket
+		if state.Ticket == "" {
+			state.Ticket, err = i.newSecondFactorTicket(user, clientID)
 		}
 	}
-	return state, err
+	if err != nil {
+		i.destroyBackendSession(ctx, user)
+		return nil, err
+	}
+	return state, nil
 }
 
-func (i *Identifier) secondFactorState(ctx context.Context, user *IdentifiedUser, response *SecondFactorResponse) (*SecondFactorState, error) {
-	secondFactor := i.Config.SecondFactor
+func (i *Identifier) destroyBackendSession(ctx context.Context, user *IdentifiedUser) {
+	if user.SessionRef() == nil {
+		return
+	}
+	if err := i.backend.DestroySession(ctx, user.SessionRef()); err != nil {
+		i.logger.WithError(err).Warnln("identifier failed to destroy backend session of a logon without second factor")
+	}
+}
 
+func secondFactorState(ctx context.Context, secondFactor SecondFactor, user *IdentifiedUser, response *SecondFactorResponse) (*SecondFactorState, error) {
 	result := SecondFactorRequired
 	if response != nil {
 		verified, err := secondFactor.VerifySecondFactor(ctx, user.Subject(), user.Username(), response)
@@ -149,4 +202,77 @@ func (i *Identifier) secondFactorState(ctx context.Context, user *IdentifiedUser
 		Result:  result,
 		Methods: methods,
 	}, nil
+}
+
+// newSecondFactorTicket encrypts what the logon of the user needs after its
+// second factor was passed, the same way as the logon cookie, so the identifier
+// stays without state.
+func (i *Identifier) newSecondFactorTicket(user *IdentifiedUser, clientID string) (string, error) {
+	if i.encrypter == nil {
+		return "", errors.New("identifier has no encryption key for second factor tickets")
+	}
+	now := time.Now()
+	claims := jwt.Claims{
+		Issuer:    i.backend.Name(),
+		Audience:  secondFactorTicketAudience,
+		Subject:   user.Subject(),
+		IssuedAt:  jwt.NewNumericDate(now),
+		NotBefore: jwt.NewNumericDate(now),
+		Expiry:    jwt.NewNumericDate(now.Add(secondFactorTicketMaxAge)),
+	}
+	return jwt.Encrypted(i.encrypter).Claims(claims).Claims(&secondFactorTicketClaims{
+		Username:     user.Username(),
+		ClientID:     clientID,
+		SessionRef:   user.SessionRef(),
+		LockedScopes: user.LockedScopes(),
+		Claims:       user.Claims(),
+	}).CompactSerialize()
+}
+
+// userFromSecondFactorTicket returns the user of a valid ticket for the
+// username and client, or nil. The session of the backend has to be alive.
+func (i *Identifier) userFromSecondFactorTicket(ctx context.Context, ticket, username, clientID string) *IdentifiedUser {
+	subject, ticketClaims := i.readSecondFactorTicket(ticket)
+	if ticketClaims == nil || !strings.EqualFold(ticketClaims.Username, username) || ticketClaims.ClientID != clientID {
+		return nil
+	}
+	if ticketClaims.SessionRef != nil {
+		if err := i.backend.RefreshSession(ctx, subject, ticketClaims.SessionRef, ticketClaims.Claims); err != nil {
+			return nil
+		}
+	}
+
+	return &IdentifiedUser{
+		sub:      subject,
+		username: ticketClaims.Username,
+		backend:  i.backend,
+
+		sessionRef: ticketClaims.SessionRef,
+		claims:     ticketClaims.Claims,
+
+		lockedScopes: ticketClaims.LockedScopes,
+	}
+}
+
+// readSecondFactorTicket decrypts a ticket and checks that it is one of this
+// identifier and backend, and not expired. It returns nil claims otherwise.
+func (i *Identifier) readSecondFactorTicket(ticket string) (string, *secondFactorTicketClaims) {
+	token, err := jwt.ParseEncrypted(ticket)
+	if err != nil || i.recipient == nil {
+		return "", nil
+	}
+	var claims jwt.Claims
+	var ticketClaims secondFactorTicketClaims
+	if err = token.Claims(i.recipient.Key, &claims, &ticketClaims); err != nil {
+		return "", nil
+	}
+	if err = claims.Validate(jwt.Expected{
+		Issuer:   i.backend.Name(),
+		Audience: secondFactorTicketAudience,
+		Time:     time.Now(),
+	}); err != nil || claims.Subject == "" || claims.Expiry == nil {
+		i.logger.WithError(err).Debugln("identifier refused second factor ticket")
+		return "", nil
+	}
+	return claims.Subject, &ticketClaims
 }

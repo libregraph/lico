@@ -42,6 +42,7 @@ import {
   executeConsent,
   executeLogon,
   executeLogonIfFormValid,
+  executeSecondFactorIfFormValid,
   totpSecondFactor,
   validateUsernamePassword,
 } from "./login";
@@ -489,16 +490,25 @@ describe("executeLogon with a second factor", () => {
       );
     });
   };
-  const totpOnly = { methods: [{ type: "totp" }] };
+  const totpOnly = { methods: [{ type: "totp" }], ticket: "ticket-1" };
 
-  it("sends the code as a totp response in the body", async () => {
+  it("sends the code with the ticket in place of the password", async () => {
     replyEchoingState(200, { success: true });
     const { store } = newHarness();
 
-    await store.dispatch(executeLogon("user1", "secret", "1", { secondFactor: totpSecondFactor("123 456") }));
+    await store.dispatch(executeSecondFactorIfFormValid("user1", "ticket-1", totpSecondFactor("123 456")));
 
-    expect(postedBody().params).toEqual(["user1", "secret", "1"]);
+    expect(postedBody().params).toEqual(["user1", "ticket-1", "2"]);
     expect(postedBody().second_factor).toEqual({ type: "totp", value: btoa("123456") });
+  });
+
+  it("asks for a code before sending an empty one", async () => {
+    const { store } = newHarness();
+
+    const response = await store.dispatch(executeSecondFactorIfFormValid("user1", "ticket-1", totpSecondFactor(" ")));
+
+    expect(response.errors).toEqual({ code: { message: ERROR_LOGIN_VALIDATE_MISSINGCODE } });
+    expect(fetchMock()).not.toHaveBeenCalled();
   });
 
   it("encodes whatever was typed as UTF-8, so no input can break the request", () => {
@@ -524,7 +534,7 @@ describe("executeLogon with a second factor", () => {
     expect(response).toEqual({
       success: false,
       state: postedBody().state,
-      secondFactor: { result: "required", methods: [{ type: "totp" }] },
+      secondFactor: { result: "required", methods: [{ type: "totp" }], ticket: "ticket-1" },
       errors: {},
     });
     expect(store.getState().login.errors).toEqual({});
@@ -636,24 +646,6 @@ describe("validateUsernamePassword", () => {
     const { store } = newHarness();
 
     expect(store.dispatch(validateUsernamePassword("", "", false))).not.toBeInstanceOf(Promise);
-  });
-});
-
-describe("validateUsernamePassword with a code", () => {
-  it("asks for a code when an empty one is expected", () => {
-    const { store } = newHarness();
-
-    const errors = store.dispatch(validateUsernamePassword("user1", "secret", false, totpSecondFactor(" ")));
-
-    expect(errors).toEqual({ code: { message: ERROR_LOGIN_VALIDATE_MISSINGCODE } });
-  });
-
-  it("does not ask for a code when none is expected", () => {
-    const { store } = newHarness();
-
-    const errors = store.dispatch(validateUsernamePassword("user1", "secret", false));
-
-    expect(errors).toEqual({});
   });
 });
 

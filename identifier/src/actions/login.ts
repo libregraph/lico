@@ -40,8 +40,14 @@ import { isAbortError, postJSON } from "./utils";
 // Modes for logon.
 export const ModeLogonUsernameEmptyPasswordCookie = "0";
 export const ModeLogonUsernamePassword = "1";
+// Continues a logon whose password was accepted with the ticket of its reply in
+// place of the password, together with the second factor.
+export const ModeLogonSecondFactorTicket = "2";
 
-export type LogonMode = typeof ModeLogonUsernameEmptyPasswordCookie | typeof ModeLogonUsernamePassword;
+export type LogonMode =
+  | typeof ModeLogonUsernameEmptyPasswordCookie
+  | typeof ModeLogonUsernamePassword
+  | typeof ModeLogonSecondFactorTicket;
 
 // The second factor type this web app can use.
 export const SecondFactorTypeTOTP = "totp";
@@ -104,7 +110,9 @@ export function executeLogon(
     const params: string[] = [];
     switch (mode) {
       case ModeLogonUsernamePassword:
-        // Username with password.
+      case ModeLogonSecondFactorTicket:
+        // Username with password, or with the ticket of a logon whose
+        // password was accepted.
         params.push(username, password, mode);
         break;
 
@@ -255,13 +263,10 @@ export function executeConsent(
 // incomplete form is an ordinary outcome rather than a failure, and expressing
 // it as a rejected promise carrying domain data forced callers to treat it as
 // one.
-// A second factor is checked only when one is sent; undefined means the form
-// has no field for it.
 export function validateUsernamePassword(
   username: string,
   password: string,
   isSignedIn: boolean,
-  secondFactor?: SecondFactorResponse,
 ): AppThunk<FieldErrors> {
   return (dispatch) => {
     const errors: FieldErrors = {};
@@ -272,10 +277,6 @@ export function validateUsernamePassword(
     if (!password && !isSignedIn) {
       errors.password = { message: ERROR_LOGIN_VALIDATE_MISSINGPASSWORD };
     }
-    if (secondFactor !== undefined && !secondFactor.value) {
-      errors.code = { message: ERROR_LOGIN_VALIDATE_MISSINGCODE };
-    }
-
     dispatch(receiveValidateLogon(errors));
 
     return errors;
@@ -289,7 +290,7 @@ export function executeLogonIfFormValid(
   options: LogonOptions = {},
 ): AppThunk<Promise<AttemptResult>> {
   return (dispatch) => {
-    const errors = dispatch(validateUsernamePassword(username, password, isSignedIn, options.secondFactor));
+    const errors = dispatch(validateUsernamePassword(username, password, isSignedIn));
     if (Object.keys(errors).length > 0) {
       return Promise.resolve({
         success: false,
@@ -354,5 +355,26 @@ export function advanceLogonFlow(
 
     dispatch(receiveValidateLogon({})); // XXX(longsleep): hack to reset loading and errors.
     nav.navigate(target);
+  };
+}
+
+/*
+ * The second step of a logon whose password was accepted: the response to its
+ * second factor, sent with the ticket of the first step instead of the
+ * password.
+ */
+export function executeSecondFactorIfFormValid(
+  username: string,
+  ticket: string,
+  secondFactor: SecondFactorResponse,
+): AppThunk<Promise<AttemptResult>> {
+  return (dispatch) => {
+    if (!secondFactor.value) {
+      const errors: FieldErrors = { code: { message: ERROR_LOGIN_VALIDATE_MISSINGCODE } };
+      dispatch(receiveValidateLogon(errors));
+      return Promise.resolve({ success: false, errors });
+    }
+
+    return dispatch(executeLogon(username, ticket, ModeLogonSecondFactorTicket, { secondFactor }));
   };
 }
