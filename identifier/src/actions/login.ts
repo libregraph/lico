@@ -4,12 +4,24 @@ import {
   asError,
   ERROR_HTTP_UNEXPECTED_RESPONSE_STATUS,
   ERROR_LOGIN_FAILED,
+  ERROR_LOGIN_SECOND_FACTOR_INVALID,
+  ERROR_LOGIN_SECOND_FACTOR_LOCKED,
+  ERROR_LOGIN_SECOND_FACTOR_UNSUPPORTED,
+  ERROR_LOGIN_VALIDATE_MISSINGCODE,
   ERROR_LOGIN_VALIDATE_MISSINGPASSWORD,
   ERROR_LOGIN_VALIDATE_MISSINGUSERNAME,
   ExtendedError,
 } from "../errors";
 import type { FlowNavigation } from "../hooks/navigation";
-import type { AttemptResult, FieldErrors, HelloResponse, LogonResponse, StateResponse } from "../models/api";
+import type {
+  AttemptResult,
+  FieldErrors,
+  HelloResponse,
+  LogonResponse,
+  SecondFactorResponse,
+  SecondFactorState,
+  StateResponse,
+} from "../models/api";
 import { newHelloRequest } from "../models/hello";
 import { receiveHello } from "../reducers/common";
 import {
@@ -28,14 +40,61 @@ import { isAbortError, postJSON } from "./utils";
 // Modes for logon.
 export const ModeLogonUsernameEmptyPasswordCookie = "0";
 export const ModeLogonUsernamePassword = "1";
+// Continues a logon whose password was accepted with the ticket of its reply in
+// place of the password, together with the second factor.
+export const ModeLogonSecondFactorTicket = "2";
 
-export type LogonMode = typeof ModeLogonUsernameEmptyPasswordCookie | typeof ModeLogonUsernamePassword;
+export type LogonMode =
+  | typeof ModeLogonUsernameEmptyPasswordCookie
+  | typeof ModeLogonUsernamePassword
+  | typeof ModeLogonSecondFactorTicket;
+
+// The second factor type this web app can use.
+export const SecondFactorTypeTOTP = "totp";
+
+/*
+ * The response travels with the request options rather than as a positional
+ * argument, because it belongs to one mode only and the callers which send
+ * none stay as they were.
+ */
+export interface LogonOptions extends PostJSONOptions {
+  secondFactor?: SecondFactorResponse;
+}
+
+/*
+ * A TOTP code as the server expects it: the digits as bytes, without the
+ * spaces some authenticator apps show for readability.
+ */
+export function totpSecondFactor(code: string): SecondFactorResponse {
+  const digits = new TextEncoder().encode(code.replace(/\s+/g, ""));
+  return { type: SecondFactorTypeTOTP, value: btoa(String.fromCharCode(...digits)) };
+}
+
+/*
+ * A logon whose password was accepted but which needs a second factor. Only a
+ * TOTP can be entered here, so a user offered nothing else stays on the first
+ * step with an explanation.
+ */
+function secondFactorAttempt(state: string, secondFactor: SecondFactorState): AttemptResult {
+  if (!secondFactor.methods.some((method) => method.type === SecondFactorTypeTOTP)) {
+    return { success: false, state, errors: { http: { message: ERROR_LOGIN_SECOND_FACTOR_UNSUPPORTED } } };
+  }
+  switch (secondFactor.result) {
+    case "invalid":
+      return { success: false, state, secondFactor, errors: { code: { message: ERROR_LOGIN_SECOND_FACTOR_INVALID } } };
+    case "locked":
+      return { success: false, state, secondFactor, errors: { code: { message: ERROR_LOGIN_SECOND_FACTOR_LOCKED } } };
+    default:
+      // Being asked for a code is not a mistake to report.
+      return { success: false, state, secondFactor, errors: {} };
+  }
+}
 
 export function executeLogon(
   username: string,
   password: string,
   mode: LogonMode = ModeLogonUsernamePassword,
-  options: PostJSONOptions = {},
+  { secondFactor, ...options }: LogonOptions = {},
 ): AppThunk<Promise<AttemptResult>> {
   return async (dispatch, _getState, request): Promise<AttemptResult> => {
     dispatch(requestLogon());
@@ -51,7 +110,9 @@ export function executeLogon(
     const params: string[] = [];
     switch (mode) {
       case ModeLogonUsernamePassword:
-        // Username with password.
+      case ModeLogonSecondFactorTicket:
+        // Username with password, or with the ticket of a logon whose
+        // password was accepted.
         params.push(username, password, mode);
         break;
 
@@ -66,13 +127,15 @@ export function executeLogon(
     const r = withClientRequestState({
       params: params,
       hello: newHelloRequest(flow, query),
+      // Left out of the JSON when there is none.
+      second_factor: secondFactor,
     });
     try {
       const { status, headers, data } = await postJSON("./identifier/_/logon", r, options);
 
       let response: AttemptResult;
       switch (status) {
-        case 200:
+        case 200: {
           /*
            * Parsed as the shape this endpoint sends, not as the union the
            * containers read. The two differ: a locally built refusal also
@@ -80,8 +143,10 @@ export function executeLogon(
            * a field the server starts sending lands in one place that has to
            * account for it.
            */
-          response = data as LogonResponse;
+          const logon = data as LogonResponse;
+          response = logon.second_factor ? secondFactorAttempt(logon.state, logon.second_factor) : logon;
           break;
+        }
         case 204:
           // login failed. The state travels in a header, because there is no
           // body to carry it.
@@ -212,7 +277,6 @@ export function validateUsernamePassword(
     if (!password && !isSignedIn) {
       errors.password = { message: ERROR_LOGIN_VALIDATE_MISSINGPASSWORD };
     }
-
     dispatch(receiveValidateLogon(errors));
 
     return errors;
@@ -223,7 +287,7 @@ export function executeLogonIfFormValid(
   username: string,
   password: string,
   isSignedIn: boolean,
-  options: PostJSONOptions = {},
+  options: LogonOptions = {},
 ): AppThunk<Promise<AttemptResult>> {
   return (dispatch) => {
     const errors = dispatch(validateUsernamePassword(username, password, isSignedIn));
@@ -291,5 +355,26 @@ export function advanceLogonFlow(
 
     dispatch(receiveValidateLogon({})); // XXX(longsleep): hack to reset loading and errors.
     nav.navigate(target);
+  };
+}
+
+/*
+ * The second step of a logon whose password was accepted: the response to its
+ * second factor, sent with the ticket of the first step instead of the
+ * password.
+ */
+export function executeSecondFactorIfFormValid(
+  username: string,
+  ticket: string,
+  secondFactor: SecondFactorResponse,
+): AppThunk<Promise<AttemptResult>> {
+  return (dispatch) => {
+    if (!secondFactor.value) {
+      const errors: FieldErrors = { code: { message: ERROR_LOGIN_VALIDATE_MISSINGCODE } };
+      dispatch(receiveValidateLogon(errors));
+      return Promise.resolve({ success: false, errors });
+    }
+
+    return dispatch(executeLogon(username, ticket, ModeLogonSecondFactorTicket, { secondFactor }));
   };
 }
