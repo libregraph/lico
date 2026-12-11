@@ -28,6 +28,7 @@ import (
 
 	"github.com/libregraph/lico/config"
 	"github.com/libregraph/lico/identifier"
+	"github.com/libregraph/lico/identity"
 	identityClients "github.com/libregraph/lico/identity/clients"
 )
 
@@ -210,5 +211,133 @@ func TestLogonWithRecordWithHelloRequest(t *testing.T) {
 	}
 	if success {
 		t.Error("logon succeeded against an unauthorized backend")
+	}
+}
+
+// newHeaderTestBackend is like newTestBackendWithRegistry, and records the
+// headers of the last request the test server received.
+func newHeaderTestBackend(t *testing.T, status int, body string) (*LibreGraphIdentifierBackend, *http.Header) {
+	t.Helper()
+
+	header := &http.Header{}
+	httpServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		*header = req.Header.Clone()
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(status)
+		rw.Write([]byte(body))
+	}))
+	t.Cleanup(httpServer.Close)
+
+	logger := logrus.New()
+	logger.SetLevel(logrus.PanicLevel)
+
+	registry, err := identityClients.NewRegistry(context.Background(), nil, "", false, 0, nil, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewLibreGraphIdentifierBackend(&config.Config{
+		Logger: logger,
+	}, nil, httpServer.URL, nil, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return b, header
+}
+
+// checkHeaders compares each header named in want with header. An empty value
+// means that the header must not be set.
+func checkHeaders(t *testing.T, header http.Header, want map[string]string) {
+	t.Helper()
+	for name, value := range want {
+		if got := header.Get(name); got != value {
+			t.Errorf("header %s was incorrect, got %q, want %q", name, got, value)
+		}
+	}
+}
+
+// TestGetUserValidatedHeaders covers that only validated values reach the
+// backend under the plain header names, and all others as requested.
+func TestGetUserValidatedHeaders(t *testing.T) {
+	b, header := newHeaderTestBackend(t, http.StatusOK, `{"id": "unittestuser", "accountEnabled": true}`)
+
+	helloCtx := identifier.NewRecordContext(context.Background(), &identifier.Record{
+		HelloRequest: &identifier.HelloRequest{
+			ClientID: "hello-client",
+			Scopes:   map[string]bool{"hello-scope": true},
+		},
+	})
+	scopes := map[string]bool{"scope": true}
+
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		scopes map[string]bool
+		lookup *identity.LookupContext
+		want   map[string]string
+	}{
+		{"hello refresh", helloCtx, nil, nil, map[string]string{
+			"X-Scope": "", "X-Requested-Scope": "hello-scope",
+			"X-Audience": "", "X-Requested-Audience": "",
+		}},
+		{"requested", context.Background(), scopes, &identity.LookupContext{Audience: "client"}, map[string]string{
+			"X-Scope": "", "X-Requested-Scope": "scope",
+			"X-Audience": "", "X-Requested-Audience": "client",
+		}},
+		{"validated", context.Background(), scopes, &identity.LookupContext{Audience: "client", AudienceValidated: true, ScopesAuthorized: true}, map[string]string{
+			"X-Scope": "scope", "X-Requested-Scope": "",
+			"X-Audience": "client", "X-Requested-Audience": "",
+		}},
+		{"authorized without scopes", helloCtx, nil, &identity.LookupContext{ScopesAuthorized: true}, map[string]string{
+			"X-Scope": "", "X-Requested-Scope": "hello-scope",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := b.GetUser(tc.ctx, "unittestuser", nil, tc.scopes, tc.lookup); err != nil {
+				t.Fatal(err)
+			}
+			checkHeaders(t, *header, tc.want)
+		})
+	}
+}
+
+// TestLogonValidatedHeaders covers that the values of the hello request reach
+// the backend as requested, and the audience only when it was validated.
+func TestLogonValidatedHeaders(t *testing.T) {
+	b, header := newHeaderTestBackend(t, http.StatusUnauthorized, "")
+
+	ctx := identifier.NewRecordContext(context.Background(), &identifier.Record{
+		HelloRequest: &identifier.HelloRequest{
+			ClientID:  "hello-client",
+			Flow:      "oidc",
+			RawScope:  "openid hello-scope",
+			RawPrompt: "login",
+			Scopes:    map[string]bool{"openid": true, "hello-scope": true},
+		},
+	})
+	requested := map[string]string{
+		"X-Requested-Flow":   "oidc",
+		"X-Requested-Scope":  "openid hello-scope",
+		"X-Requested-Prompt": "login",
+		"X-Flow":             "",
+		"X-Scope":            "",
+		"X-Prompt":           "",
+	}
+
+	for _, tc := range []struct {
+		name     string
+		audience string
+		want     map[string]string
+	}{
+		{"not validated", "", map[string]string{"X-Audience": "", "X-Requested-Audience": "hello-client"}},
+		{"validated", "hello-client", map[string]string{"X-Audience": "hello-client", "X-Requested-Audience": ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, _, _, err := b.Logon(ctx, tc.audience, "unittestuser", "password"); err != nil {
+				t.Fatal(err)
+			}
+			checkHeaders(t, *header, requested)
+			checkHeaders(t, *header, tc.want)
+		})
 	}
 }
