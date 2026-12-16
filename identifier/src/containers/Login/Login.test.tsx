@@ -524,17 +524,16 @@ describe("Login", () => {
       expect(logonBodies()).toHaveLength(1);
     });
 
-    it("says when the password is no longer accepted and leaves going back to the user", async () => {
+    it("goes back to the password with a message when the ticket expired", async () => {
       replyInTurn(required, { status: 204 });
       renderLogin();
 
       await signIn();
       await userEvent.type(fieldOf("Code"), "123456{Enter}");
 
-      await waitFor(() =>
-        expect(screen.getByText("Logon failed. Please verify your credentials and try again.")).toBeInTheDocument(),
-      );
-      expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
+      await waitFor(() => expect(fieldOf("Password")).toBeInTheDocument());
+      expect(screen.getByText("Your sign-in has expired. Please enter your password again.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Verify" })).not.toBeInTheDocument();
     });
   });
 });

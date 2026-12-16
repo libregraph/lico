@@ -28,7 +28,7 @@ import BusyButton from "../../components/BusyButton";
 import Loading from "../../components/Loading";
 import RedirectWithQuery from "../../components/RedirectWithQuery";
 import RequestError from "../../components/RequestError";
-import { ErrorMessage } from "../../errors";
+import { ERROR_LOGIN_SECOND_FACTOR_EXPIRED, ErrorMessage } from "../../errors";
 import { useFlowNavigation } from "../../hooks/navigation";
 import { useAppDispatch, useAppSelector } from "../../hooks/redux";
 import type { SecondFactorState } from "../../models/api";
@@ -102,9 +102,9 @@ function Login() {
   /*
    * The second step, for users with a second factor. The server only says one
    * is needed after it accepted the password, so the step is entered from the
-   * reply, with the methods it offered, and both credentials are kept to be
-   * sent again with the response. The code is a credential as well and stays
-   * here for the same reason.
+   * reply, with the methods it offered and a ticket. The ticket is sent with
+   * the response in place of the password, which is not kept. The code is a
+   * credential as well and stays here for the same reason.
    */
   const [secondFactor, setSecondFactor] = useState<SecondFactorState | null>(null);
   const [code, setCode] = useState("");
@@ -174,19 +174,23 @@ function Login() {
         return;
       }
 
-      // The second step is left by passing it or going back. Its ticket stands
-      // in for the password, which is not kept. A code is single use, so a
-      // wrong one is not left in the field.
+      // The second step is left by passing it, going back, or when its
+      // ticket was refused, usually because it expired: then the password is
+      // needed again and the message says so on the first step. A code is
+      // single use, so a wrong one is not left in the field.
       if (response.secondFactor) {
         setSecondFactor(response.secondFactor);
         setPassword("");
+        setCode("");
+      } else if (secondFactor && response.errors?.http?.message === ERROR_LOGIN_SECOND_FACTOR_EXPIRED) {
+        setSecondFactor(null);
         setCode("");
       }
     });
   };
 
-  // Back to the first step. The password field is uncontrolled and comes back
-  // empty, so the password kept for the second request is dropped with it.
+  // Back to the first step, where the password is entered again. The ticket of
+  // the second step is dropped with it.
   const handleBackClick = () => {
     setSecondFactor(null);
     setPassword("");

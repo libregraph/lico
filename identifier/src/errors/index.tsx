@@ -7,6 +7,7 @@ export const ERROR_LOGIN_VALIDATE_MISSINGCODE = "konnect.error.login.validate.mi
 export const ERROR_LOGIN_SECOND_FACTOR_INVALID = "konnect.error.login.secondFactor.invalid";
 export const ERROR_LOGIN_SECOND_FACTOR_LOCKED = "konnect.error.login.secondFactor.locked";
 export const ERROR_LOGIN_SECOND_FACTOR_UNSUPPORTED = "konnect.error.login.secondFactor.unsupported";
+export const ERROR_LOGIN_SECOND_FACTOR_EXPIRED = "konnect.error.login.secondFactor.expired";
 export const ERROR_HTTP_NETWORK_ERROR = "konnect.error.http.networkError";
 export const ERROR_HTTP_UNEXPECTED_RESPONSE_STATUS = "konnect.error.http.unexpectedResponseStatus";
 export const ERROR_HTTP_UNEXPECTED_RESPONSE_STATE = "konnect.error.http.unexpectedResponseState";
@@ -82,6 +83,12 @@ export function ErrorMessage(props: ErrorMessageProps) {
     case ERROR_LOGIN_SECOND_FACTOR_LOCKED:
       return (
         <>{t("konnect.error.login.secondFactor.locked", "Too many wrong codes. Please wait and try again later.")}</>
+      );
+    case ERROR_LOGIN_SECOND_FACTOR_EXPIRED:
+      return (
+        <>
+          {t("konnect.error.login.secondFactor.expired", "Your sign-in has expired. Please enter your password again.")}
+        </>
       );
     case ERROR_LOGIN_SECOND_FACTOR_UNSUPPORTED:
       return (

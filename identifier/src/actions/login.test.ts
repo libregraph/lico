@@ -5,6 +5,7 @@ import {
   ERROR_HTTP_UNEXPECTED_RESPONSE_STATE,
   ERROR_HTTP_UNEXPECTED_RESPONSE_STATUS,
   ERROR_LOGIN_FAILED,
+  ERROR_LOGIN_SECOND_FACTOR_EXPIRED,
   ERROR_LOGIN_SECOND_FACTOR_INVALID,
   ERROR_LOGIN_SECOND_FACTOR_LOCKED,
   ERROR_LOGIN_SECOND_FACTOR_UNSUPPORTED,
@@ -500,6 +501,17 @@ describe("executeLogon with a second factor", () => {
 
     expect(postedBody().params).toEqual(["user1", "ticket-1", "2"]);
     expect(postedBody().second_factor).toEqual({ type: "totp", value: btoa("123456") });
+  });
+
+  it("reports a refused ticket as an expired sign-in", async () => {
+    replyNoContentEchoingState();
+    const { store } = newHarness();
+
+    const response = await store.dispatch(
+      executeSecondFactorIfFormValid("user1", "ticket-1", totpSecondFactor("123456")),
+    );
+
+    expect(response.errors).toEqual({ http: { message: ERROR_LOGIN_SECOND_FACTOR_EXPIRED } });
   });
 
   it("asks for a code before sending an empty one", async () => {

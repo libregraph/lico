@@ -92,6 +92,16 @@ type SecondFactorState struct {
 // attempts (the identifier does not), accepting a response only once,
 // comparing secrets in constant time and binding issued state to the user.
 // Errors refuse the logon.
+//
+// The ticket of a logon which needs a second factor stays usable until it
+// expires, also after a logon with it went through. Every use needs a new
+// response, so accepting a response only once and limiting attempts cover it
+// as well.
+//
+// The session the backend opened for the password is kept while the second
+// factor is outstanding. When the user gives up, it lives until the backend
+// expires it, not only as long as the ticket. A backend must not treat such
+// a session as fully authenticated before the second factor was passed.
 type SecondFactor interface {
 	// SecondFactorMethods returns the methods the user can use. None means the
 	// user has no second factor and the password is sufficient. It is not
@@ -266,12 +276,17 @@ func (i *Identifier) readSecondFactorTicket(ticket string) (string, *secondFacto
 	if err = token.Claims(i.recipient.Key, &claims, &ticketClaims); err != nil {
 		return "", nil
 	}
-	if err = claims.Validate(jwt.Expected{
+	// No leeway, a ticket lives exactly secondFactorTicketMaxAge.
+	if err = claims.ValidateWithLeeway(jwt.Expected{
 		Issuer:   i.backend.Name(),
 		Audience: secondFactorTicketAudience,
 		Time:     time.Now(),
-	}); err != nil || claims.Subject == "" || claims.Expiry == nil {
+	}, 0); err != nil {
 		i.logger.WithError(err).Debugln("identifier refused second factor ticket")
+		return "", nil
+	}
+	if claims.Subject == "" || claims.Expiry == nil {
+		i.logger.Debugln("identifier refused second factor ticket without subject or expiry")
 		return "", nil
 	}
 	return claims.Subject, &ticketClaims

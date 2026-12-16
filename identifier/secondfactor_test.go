@@ -538,6 +538,15 @@ func TestLogonSecondFactorTicketTampered(t *testing.T) {
 			}).Claims(&secondFactorTicketClaims{Username: testAlice}).CompactSerialize()
 			return testAlice, expired
 		},
+		"expired seconds ago": func(i *Identifier, _ string) (string, string) {
+			// Within the default leeway of go-jose, which does not apply.
+			past := time.Now().Add(-secondFactorTicketMaxAge - 30*time.Second)
+			expired, _ := jwt.Encrypted(i.encrypter).Claims(jwt.Claims{
+				Issuer: i.backend.Name(), Audience: secondFactorTicketAudience, Subject: testAliceID,
+				IssuedAt: jwt.NewNumericDate(past), Expiry: jwt.NewNumericDate(past.Add(secondFactorTicketMaxAge)),
+			}).Claims(&secondFactorTicketClaims{Username: testAlice}).CompactSerialize()
+			return testAlice, expired
+		},
 		"a logon cookie": func(i *Identifier, _ string) (string, string) {
 			cookie, _ := jwt.Encrypted(i.encrypter).Claims(jwt.Claims{
 				Issuer: i.backend.Name(), Audience: audienceMarker, Subject: testAliceID,

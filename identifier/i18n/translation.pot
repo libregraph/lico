@@ -228,6 +228,11 @@ msgstr ""
 msgid "Too many wrong codes. Please wait and try again later."
 msgstr ""
 
+#. From: konnect##error##login##secondFactor##expired
+#: konnect##error##login##secondFactor##expired
+msgid "Your sign-in has expired. Please enter your password again."
+msgstr ""
+
 #. From: konnect##error##login##secondFactor##unsupported
 #: konnect##error##login##secondFactor##unsupported
 msgid "This account needs a second factor which cannot be used on this page."

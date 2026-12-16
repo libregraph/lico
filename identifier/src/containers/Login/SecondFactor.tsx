@@ -23,7 +23,7 @@ interface SecondFactorProps {
 /*
  * The second step of the logon, for users with a second factor: the code of
  * their authenticator app. The login screen owns the code, because it is sent
- * together with the credentials of the first step.
+ * together with the username and the ticket of the first step.
  */
 function SecondFactor({ code, onCodeChange, onSubmit, onBack }: SecondFactorProps) {
   const loading = useAppSelector(selectLoading);

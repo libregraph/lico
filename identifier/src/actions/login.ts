@@ -4,6 +4,7 @@ import {
   asError,
   ERROR_HTTP_UNEXPECTED_RESPONSE_STATUS,
   ERROR_LOGIN_FAILED,
+  ERROR_LOGIN_SECOND_FACTOR_EXPIRED,
   ERROR_LOGIN_SECOND_FACTOR_INVALID,
   ERROR_LOGIN_SECOND_FACTOR_LOCKED,
   ERROR_LOGIN_SECOND_FACTOR_UNSUPPORTED,
@@ -149,12 +150,15 @@ export function executeLogon(
         }
         case 204:
           // login failed. The state travels in a header, because there is no
-          // body to carry it.
+          // body to carry it. With a ticket it was the ticket which was refused,
+          // usually because it expired, so the password is needed again.
           response = {
             success: false,
             state: headers.get("Kopano-Konnect-State"),
             errors: {
-              http: { message: ERROR_LOGIN_FAILED },
+              http: {
+                message: mode === ModeLogonSecondFactorTicket ? ERROR_LOGIN_SECOND_FACTOR_EXPIRED : ERROR_LOGIN_FAILED,
+              },
             },
           };
           break;
