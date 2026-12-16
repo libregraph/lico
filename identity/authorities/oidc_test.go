@@ -24,7 +24,7 @@ import (
 	"crypto/rand"
 	"testing"
 
-	"github.com/go-jose/go-jose/v3"
+	"github.com/go-jose/go-jose/v4"
 	"github.com/libregraph/oidc-go"
 	"github.com/sirupsen/logrus"
 )
