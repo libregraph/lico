@@ -31,7 +31,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jose/go-jose/v3/jwt"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/sirupsen/logrus"
 
 	"github.com/libregraph/lico/config"
@@ -542,7 +542,7 @@ func TestLogonSecondFactorTicketTampered(t *testing.T) {
 			expired, _ := jwt.Encrypted(i.encrypter).Claims(jwt.Claims{
 				Issuer: i.backend.Name(), Audience: secondFactorTicketAudience, Subject: testAliceID,
 				IssuedAt: jwt.NewNumericDate(past), Expiry: jwt.NewNumericDate(past.Add(secondFactorTicketMaxAge)),
-			}).Claims(&secondFactorTicketClaims{Username: testAlice}).CompactSerialize()
+			}).Claims(&secondFactorTicketClaims{Username: testAlice}).Serialize()
 			return testAlice, expired
 		},
 		"expired seconds ago": func(i *Identifier, _ string) (string, string) {
@@ -551,14 +551,14 @@ func TestLogonSecondFactorTicketTampered(t *testing.T) {
 			expired, _ := jwt.Encrypted(i.encrypter).Claims(jwt.Claims{
 				Issuer: i.backend.Name(), Audience: secondFactorTicketAudience, Subject: testAliceID,
 				IssuedAt: jwt.NewNumericDate(past), Expiry: jwt.NewNumericDate(past.Add(secondFactorTicketMaxAge)),
-			}).Claims(&secondFactorTicketClaims{Username: testAlice}).CompactSerialize()
+			}).Claims(&secondFactorTicketClaims{Username: testAlice}).Serialize()
 			return testAlice, expired
 		},
 		"a logon cookie": func(i *Identifier, _ string) (string, string) {
 			cookie, _ := jwt.Encrypted(i.encrypter).Claims(jwt.Claims{
 				Issuer: i.backend.Name(), Audience: audienceMarker, Subject: testAliceID,
 				Expiry: jwt.NewNumericDate(time.Now().Add(time.Hour)),
-			}).Claims(&secondFactorTicketClaims{Username: testAlice}).CompactSerialize()
+			}).Claims(&secondFactorTicketClaims{Username: testAlice}).Serialize()
 			return testAlice, cookie
 		},
 	} {

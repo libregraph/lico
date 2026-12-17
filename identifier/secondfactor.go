@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-jose/go-jose/v3/jwt"
+	"github.com/go-jose/go-jose/v4/jwt"
 )
 
 // Types of second factors the identifier web app knows. Others can be offered,
@@ -264,7 +264,7 @@ func (i *Identifier) newSecondFactorTicket(user *IdentifiedUser, clientID string
 		SessionRef:   user.SessionRef(),
 		LockedScopes: user.LockedScopes(),
 		Claims:       user.Claims(),
-	}).CompactSerialize()
+	}).Serialize()
 }
 
 // userFromSecondFactorTicket returns the user of a valid ticket for the
@@ -295,8 +295,11 @@ func (i *Identifier) userFromSecondFactorTicket(ctx context.Context, ticket, use
 // readSecondFactorTicket decrypts a ticket and checks that it is one of this
 // identifier and backend, and not expired. It returns nil claims otherwise.
 func (i *Identifier) readSecondFactorTicket(ticket string) (string, *secondFactorTicketClaims) {
-	token, err := jwt.ParseEncrypted(ticket)
-	if err != nil || i.recipient == nil {
+	if i.recipient == nil {
+		return "", nil
+	}
+	token, err := i.parseEncrypted(ticket)
+	if err != nil {
 		return "", nil
 	}
 	var claims jwt.Claims
@@ -306,9 +309,9 @@ func (i *Identifier) readSecondFactorTicket(ticket string) (string, *secondFacto
 	}
 	// No leeway, a ticket lives exactly secondFactorTicketMaxAge.
 	if err = claims.ValidateWithLeeway(jwt.Expected{
-		Issuer:   i.backend.Name(),
-		Audience: secondFactorTicketAudience,
-		Time:     time.Now(),
+		Issuer:      i.backend.Name(),
+		AnyAudience: secondFactorTicketAudience,
+		Time:        time.Now(),
 	}, 0); err != nil {
 		i.logger.WithError(err).Debugln("identifier refused second factor ticket")
 		return "", nil
