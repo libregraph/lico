@@ -8,6 +8,8 @@ export const ERROR_LOGIN_SECOND_FACTOR_INVALID = "konnect.error.login.secondFact
 export const ERROR_LOGIN_SECOND_FACTOR_LOCKED = "konnect.error.login.secondFactor.locked";
 export const ERROR_LOGIN_SECOND_FACTOR_UNSUPPORTED = "konnect.error.login.secondFactor.unsupported";
 export const ERROR_LOGIN_SECOND_FACTOR_EXPIRED = "konnect.error.login.secondFactor.expired";
+export const ERROR_LOGIN_SECOND_FACTOR_PASSKEY_FAILED = "konnect.error.login.secondFactor.passkeyFailed";
+export const ERROR_LOGIN_SECOND_FACTOR_PASSKEY_INVALID = "konnect.error.login.secondFactor.passkeyInvalid";
 export const ERROR_HTTP_NETWORK_ERROR = "konnect.error.http.networkError";
 export const ERROR_HTTP_UNEXPECTED_RESPONSE_STATUS = "konnect.error.http.unexpectedResponseStatus";
 export const ERROR_HTTP_UNEXPECTED_RESPONSE_STATE = "konnect.error.http.unexpectedResponseState";
@@ -83,6 +85,12 @@ export function ErrorMessage(props: ErrorMessageProps) {
     case ERROR_LOGIN_SECOND_FACTOR_LOCKED:
       return (
         <>{t("konnect.error.login.secondFactor.locked", "Too many wrong codes. Please wait and try again later.")}</>
+      );
+    case ERROR_LOGIN_SECOND_FACTOR_PASSKEY_FAILED:
+      return <>{t("konnect.error.login.secondFactor.passkeyFailed", "No passkey was used. Please try again.")}</>;
+    case ERROR_LOGIN_SECOND_FACTOR_PASSKEY_INVALID:
+      return (
+        <>{t("konnect.error.login.secondFactor.passkeyInvalid", "The passkey was not accepted. Please try again.")}</>
       );
     case ERROR_LOGIN_SECOND_FACTOR_EXPIRED:
       return (

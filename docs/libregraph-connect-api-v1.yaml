@@ -1895,8 +1895,11 @@ components:
           type: string
           format: byte
           description: |
-            Optional data the method needs, for example the options of a WebAuthn
-            challenge. Opaque to the identifier and passed on as provided.
+            Optional data the method needs. Opaque to the identifier and passed on as
+            provided. For `webauthn` the identifier web app expects the JSON of the
+            PublicKeyCredentialRequestOptions in the WebAuthn JSON format (binary fields as
+            base64url), as is or wrapped in `{"publicKey": ...}`, with a new challenge for
+            every reply.
 
     SecondFactorResponse:
       type: object
@@ -1910,8 +1913,11 @@ components:
           type: string
           format: byte
           description: |
-            The response, for example the digits of a TOTP code or a WebAuthn assertion.
-            Opaque to the identifier and passed on to the application.
+            The response, opaque to the identifier and passed on to the application. For
+            `totp` the digits of the code. For `webauthn` the JSON of the
+            PublicKeyCredential the browser returned for the offered options, in the
+            WebAuthn JSON format (`id`, `rawId`, `type`, `response` with `clientDataJSON`,
+            `authenticatorData`, `signature` and `userHandle`, binary fields as base64url).
           example: MTIzNDU2
 
     ConsentRequest:

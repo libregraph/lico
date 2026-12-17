@@ -399,7 +399,7 @@ describe("Login", () => {
      * echoes the request's nonce, because the action rejects a reply whose
      * state differs.
      */
-    type Answer = { status: 200 | 204; result?: string; methods?: Array<{ type: string }> };
+    type Answer = { status: 200 | 204; result?: string; methods?: Array<{ type: string; data?: string }> };
     const totp = [{ type: "totp" }];
     const replyInTurn = (...answers: Answer[]) => {
       let n = 0;
@@ -432,6 +432,75 @@ describe("Login", () => {
       await userEvent.type(fieldOf("Password"), "secret123{Enter}");
       await waitFor(() => expect(screen.getByText("Two-factor authentication")).toBeInTheDocument());
     };
+
+    describe("with a passkey", () => {
+      const passkeyData = btoa(JSON.stringify({ publicKey: { challenge: "AA" } }));
+      const passkey = { type: "webauthn", data: passkeyData };
+      const credential = {
+        id: "aWQ",
+        rawId: new Uint8Array([0x69, 0x64]).buffer,
+        type: "public-key",
+        authenticatorAttachment: null,
+        response: {
+          clientDataJSON: new Uint8Array([0x7b, 0x7d]).buffer,
+          authenticatorData: new Uint8Array([1]).buffer,
+          signature: new Uint8Array([2]).buffer,
+          userHandle: null,
+        },
+        getClientExtensionResults: () => ({}),
+      };
+      let get: ReturnType<typeof vi.fn>;
+      beforeEach(() => {
+        get = vi.fn().mockResolvedValue(credential);
+        vi.stubGlobal("PublicKeyCredential", class {});
+        Object.defineProperty(navigator, "credentials", { value: { get }, configurable: true });
+      });
+      afterEach(() => {
+        vi.unstubAllGlobals();
+        Object.defineProperty(navigator, "credentials", { value: undefined, configurable: true });
+      });
+
+      it("offers only the passkey to a user who has no authenticator app", async () => {
+        replyInTurn({ status: 200, result: "required", methods: [passkey] }, { status: 200 });
+        renderLogin();
+
+        await signIn();
+
+        expect(screen.getByText("Use your passkey to confirm that it is you.")).toBeInTheDocument();
+        expect(screen.queryByText("Code", { selector: "label" })).not.toBeInTheDocument();
+        await userEvent.click(screen.getByRole("button", { name: "Use passkey" }));
+
+        await waitFor(() => expect(logonBodies()).toHaveLength(2));
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(logonBodies()[1].params).toEqual(["user1@example.test", "ticket-1", "2"]);
+        expect((logonBodies()[1].second_factor as { type: string }).type).toBe("webauthn");
+      });
+
+      it("offers the passkey and the code to a user who has both", async () => {
+        replyInTurn({ status: 200, result: "required", methods: [passkey, ...totp] });
+        renderLogin();
+
+        await signIn();
+
+        expect(screen.getByRole("button", { name: "Use passkey" })).toBeInTheDocument();
+        expect(screen.getByText("Or enter the code from your authenticator app.")).toBeInTheDocument();
+        expect(fieldOf("Code")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Verify" })).toBeInTheDocument();
+      });
+
+      it("says so when no passkey was used, and stays on the step", async () => {
+        get.mockRejectedValue(new DOMException("cancelled", "NotAllowedError"));
+        replyInTurn({ status: 200, result: "required", methods: [passkey] });
+        renderLogin();
+
+        await signIn();
+        await userEvent.click(screen.getByRole("button", { name: "Use passkey" }));
+
+        await waitFor(() => expect(screen.getByText("No passkey was used. Please try again.")).toBeInTheDocument());
+        expect(logonBodies()).toHaveLength(1);
+        expect(screen.getByRole("button", { name: "Use passkey" })).toBeInTheDocument();
+      });
+    });
 
     it("asks for a code after the password was accepted", async () => {
       replyInTurn(required);

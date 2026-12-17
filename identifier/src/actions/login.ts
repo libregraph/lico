@@ -7,6 +7,8 @@ import {
   ERROR_LOGIN_SECOND_FACTOR_EXPIRED,
   ERROR_LOGIN_SECOND_FACTOR_INVALID,
   ERROR_LOGIN_SECOND_FACTOR_LOCKED,
+  ERROR_LOGIN_SECOND_FACTOR_PASSKEY_FAILED,
+  ERROR_LOGIN_SECOND_FACTOR_PASSKEY_INVALID,
   ERROR_LOGIN_SECOND_FACTOR_UNSUPPORTED,
   ERROR_LOGIN_VALIDATE_MISSINGCODE,
   ERROR_LOGIN_VALIDATE_MISSINGPASSWORD,
@@ -37,6 +39,7 @@ import type { AppThunk } from "../store";
 import { assertEchoedState, withClientRequestState, withSearchAndHash } from "../utils";
 import type { PostJSONOptions } from "./utils";
 import { isAbortError, postJSON } from "./utils";
+import { SecondFactorTypeWebAuthn, webAuthnAvailable, webAuthnSecondFactor } from "./webauthn";
 
 // Modes for logon.
 export const ModeLogonUsernameEmptyPasswordCookie = "0";
@@ -71,17 +74,31 @@ export function totpSecondFactor(code: string): SecondFactorResponse {
   return { type: SecondFactorTypeTOTP, value: btoa(String.fromCharCode(...digits)) };
 }
 
+// Whether this web app can use a method the server offered.
+export function canUseSecondFactorMethod(type: string): boolean {
+  return type === SecondFactorTypeTOTP || (type === SecondFactorTypeWebAuthn && webAuthnAvailable());
+}
+
 /*
- * A logon whose password was accepted but which needs a second factor. Only a
- * TOTP can be entered here, so a user offered nothing else stays on the first
- * step with an explanation.
+ * A logon whose password was accepted but which needs a second factor. A user
+ * offered nothing this web app can use stays on the first step with an
+ * explanation. A refused passkey is reported apart from a wrong code, since
+ * there was no code to get wrong.
  */
-function secondFactorAttempt(state: string, secondFactor: SecondFactorState): AttemptResult {
-  if (!secondFactor.methods.some((method) => method.type === SecondFactorTypeTOTP)) {
+function secondFactorAttempt(state: string, secondFactor: SecondFactorState, sentType?: string): AttemptResult {
+  if (!secondFactor.methods.some((method) => canUseSecondFactorMethod(method.type))) {
     return { success: false, state, errors: { http: { message: ERROR_LOGIN_SECOND_FACTOR_UNSUPPORTED } } };
   }
   switch (secondFactor.result) {
     case "invalid":
+      if (sentType === SecondFactorTypeWebAuthn) {
+        return {
+          success: false,
+          state,
+          secondFactor,
+          errors: { http: { message: ERROR_LOGIN_SECOND_FACTOR_PASSKEY_INVALID } },
+        };
+      }
       return { success: false, state, secondFactor, errors: { code: { message: ERROR_LOGIN_SECOND_FACTOR_INVALID } } };
     case "locked":
       return { success: false, state, secondFactor, errors: { code: { message: ERROR_LOGIN_SECOND_FACTOR_LOCKED } } };
@@ -145,7 +162,9 @@ export function executeLogon(
            * account for it.
            */
           const logon = data as LogonResponse;
-          response = logon.second_factor ? secondFactorAttempt(logon.state, logon.second_factor) : logon;
+          response = logon.second_factor
+            ? secondFactorAttempt(logon.state, logon.second_factor, secondFactor?.type)
+            : logon;
           break;
         }
         case 204:
@@ -377,6 +396,31 @@ export function executeSecondFactorIfFormValid(
       const errors: FieldErrors = { code: { message: ERROR_LOGIN_VALIDATE_MISSINGCODE } };
       dispatch(receiveValidateLogon(errors));
       return Promise.resolve({ success: false, errors });
+    }
+
+    return dispatch(executeLogon(username, ticket, ModeLogonSecondFactorTicket, { secondFactor }));
+  };
+}
+
+/*
+ * The second step with a passkey: the browser is asked for it with the options
+ * of the method the server offered, and its answer is sent with the ticket of
+ * the first step. Cancelling, or a passkey the browser cannot use, is reported
+ * without a request.
+ */
+export function executePasskeySecondFactor(
+  username: string,
+  ticket: string,
+  data: string,
+): AppThunk<Promise<AttemptResult>> {
+  return async (dispatch) => {
+    let secondFactor: SecondFactorResponse;
+    try {
+      secondFactor = await webAuthnSecondFactor(data);
+    } catch {
+      const errors: FieldErrors = { http: { message: ERROR_LOGIN_SECOND_FACTOR_PASSKEY_FAILED } };
+      dispatch(receiveValidateLogon(errors));
+      return { success: false, errors };
     }
 
     return dispatch(executeLogon(username, ticket, ModeLogonSecondFactorTicket, { secondFactor }));

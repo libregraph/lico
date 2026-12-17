@@ -46,14 +46,31 @@ msgstr ""
 msgid "Next"
 msgstr ""
 
-#. From: konnect##login##secondFactor##totp##headline
+#. From: konnect##login##secondFactor##webauthn##headline
+#. konnect##login##secondFactor##totp##headline
+#: konnect##login##secondFactor##webauthn##headline
 #: konnect##login##secondFactor##totp##headline
 msgid "Two-factor authentication"
+msgstr ""
+
+#. From: konnect##login##secondFactor##webauthn##text
+#: konnect##login##secondFactor##webauthn##text
+msgid "Use your passkey to confirm that it is you."
+msgstr ""
+
+#. From: konnect##login##secondFactor##totp##alternativeText
+#: konnect##login##secondFactor##totp##alternativeText
+msgid "Or enter the code from your authenticator app."
 msgstr ""
 
 #. From: konnect##login##secondFactor##totp##text
 #: konnect##login##secondFactor##totp##text
 msgid "Enter the code from your authenticator app."
+msgstr ""
+
+#. From: konnect##login##passkeyButton##label
+#: konnect##login##passkeyButton##label
+msgid "Use passkey"
 msgstr ""
 
 #. From: konnect##login##codeField##label
@@ -226,6 +243,16 @@ msgstr ""
 #. From: konnect##error##login##secondFactor##locked
 #: konnect##error##login##secondFactor##locked
 msgid "Too many wrong codes. Please wait and try again later."
+msgstr ""
+
+#. From: konnect##error##login##secondFactor##passkeyFailed
+#: konnect##error##login##secondFactor##passkeyFailed
+msgid "No passkey was used. Please try again."
+msgstr ""
+
+#. From: konnect##error##login##secondFactor##passkeyInvalid
+#: konnect##error##login##secondFactor##passkeyInvalid
+msgid "The passkey was not accepted. Please try again."
 msgstr ""
 
 #. From: konnect##error##login##secondFactor##expired

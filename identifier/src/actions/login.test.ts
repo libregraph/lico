@@ -8,6 +8,8 @@ import {
   ERROR_LOGIN_SECOND_FACTOR_EXPIRED,
   ERROR_LOGIN_SECOND_FACTOR_INVALID,
   ERROR_LOGIN_SECOND_FACTOR_LOCKED,
+  ERROR_LOGIN_SECOND_FACTOR_PASSKEY_FAILED,
+  ERROR_LOGIN_SECOND_FACTOR_PASSKEY_INVALID,
   ERROR_LOGIN_SECOND_FACTOR_UNSUPPORTED,
   ERROR_LOGIN_VALIDATE_MISSINGCODE,
   ERROR_LOGIN_VALIDATE_MISSINGPASSWORD,
@@ -43,6 +45,7 @@ import {
   executeConsent,
   executeLogon,
   executeLogonIfFormValid,
+  executePasskeySecondFactor,
   executeSecondFactorIfFormValid,
   totpSecondFactor,
   validateUsernamePassword,
@@ -585,6 +588,82 @@ describe("executeLogon with a second factor", () => {
 
     expect(response.secondFactor).toBeUndefined();
     expect(response.errors).toEqual({ http: { message: ERROR_LOGIN_SECOND_FACTOR_UNSUPPORTED } });
+  });
+
+  describe("with a passkey", () => {
+    const passkeyData = btoa(JSON.stringify({ publicKey: { challenge: "AA" } }));
+    const credential = {
+      id: "aWQ",
+      rawId: new Uint8Array([0x69, 0x64]).buffer,
+      type: "public-key",
+      authenticatorAttachment: null,
+      response: {
+        clientDataJSON: new Uint8Array([0x7b, 0x7d]).buffer,
+        authenticatorData: new Uint8Array([1]).buffer,
+        signature: new Uint8Array([2]).buffer,
+        userHandle: null,
+      },
+      getClientExtensionResults: () => ({}),
+    };
+    const stubPasskey = (get = vi.fn().mockResolvedValue(credential)) => {
+      vi.stubGlobal("PublicKeyCredential", class {});
+      vi.stubGlobal("navigator", { ...navigator, credentials: { get } });
+      return get;
+    };
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      stubFetch();
+    });
+
+    it("sends the passkey with the ticket in place of the password", async () => {
+      stubPasskey();
+      replyEchoingState(200, { success: true });
+      const { store } = newHarness();
+
+      const response = await store.dispatch(executePasskeySecondFactor("user1", "ticket-1", passkeyData));
+
+      expect(response.success).toBe(true);
+      expect(postedBody().params).toEqual(["user1", "ticket-1", "2"]);
+      const sent = postedBody().second_factor as { type: string; value: string };
+      expect(sent.type).toBe("webauthn");
+      expect(JSON.parse(atob(sent.value))).toMatchObject({
+        id: "aWQ",
+        rawId: "aWQ",
+        response: { clientDataJSON: "e30" },
+      });
+    });
+
+    it("reports a cancelled passkey without sending anything", async () => {
+      stubPasskey(vi.fn().mockRejectedValue(new DOMException("cancelled", "NotAllowedError")));
+      const { store } = newHarness();
+
+      const response = await store.dispatch(executePasskeySecondFactor("user1", "ticket-1", passkeyData));
+
+      expect(response.errors).toEqual({ http: { message: ERROR_LOGIN_SECOND_FACTOR_PASSKEY_FAILED } });
+      expect(fetchMock()).not.toHaveBeenCalled();
+    });
+
+    it("reports a refused passkey apart from a wrong code", async () => {
+      stubPasskey();
+      replySecondFactor({ result: "invalid", methods: [{ type: "webauthn", data: passkeyData }], ticket: "ticket-1" });
+      const { store } = newHarness();
+
+      const response = await store.dispatch(executePasskeySecondFactor("user1", "ticket-1", passkeyData));
+
+      expect(response.secondFactor?.result).toBe("invalid");
+      expect(response.errors).toEqual({ http: { message: ERROR_LOGIN_SECOND_FACTOR_PASSKEY_INVALID } });
+    });
+
+    it("can use a passkey method when the browser supports passkeys", async () => {
+      stubPasskey();
+      replySecondFactor({ result: "required", methods: [{ type: "webauthn", data: passkeyData }], ticket: "ticket-1" });
+      const { store } = newHarness();
+
+      const response = await store.dispatch(executeLogon("user1", "secret"));
+
+      expect(response.secondFactor?.methods).toEqual([{ type: "webauthn", data: passkeyData }]);
+      expect(response.errors).toEqual({});
+    });
   });
 
   it("keeps the code out of every action it dispatches", async () => {
