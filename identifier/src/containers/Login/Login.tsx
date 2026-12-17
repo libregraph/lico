@@ -21,9 +21,11 @@ import Typography from "@mui/material/Typography";
 import {
   advanceLogonFlow,
   executeLogonIfFormValid,
+  executePasskeySecondFactor,
   executeSecondFactorIfFormValid,
   totpSecondFactor,
 } from "../../actions/login";
+import { SecondFactorTypeWebAuthn } from "../../actions/webauthn";
 import BusyButton from "../../components/BusyButton";
 import Loading from "../../components/Loading";
 import RedirectWithQuery from "../../components/RedirectWithQuery";
@@ -31,10 +33,11 @@ import RequestError from "../../components/RequestError";
 import { ERROR_LOGIN_SECOND_FACTOR_EXPIRED, ErrorMessage } from "../../errors";
 import { useFlowNavigation } from "../../hooks/navigation";
 import { useAppDispatch, useAppSelector } from "../../hooks/redux";
-import type { SecondFactorState } from "../../models/api";
+import type { AttemptResult, SecondFactorState } from "../../models/api";
 import { selectBranding, selectHello } from "../../reducers/common";
 import { clearFieldError, receiveValidateLogon, selectErrors, selectLoading } from "../../reducers/login";
 import { useSignInRequest } from "../../request";
+import type { AppThunk } from "../../store";
 import SecondFactor from "./SecondFactor";
 
 /*
@@ -165,9 +168,24 @@ function Login() {
   const handleNextClick = (event: React.SyntheticEvent) => {
     event.preventDefault();
 
-    const logon = secondFactor
-      ? executeSecondFactorIfFormValid(withAsciiDomain(username), secondFactor.ticket, totpSecondFactor(code))
-      : executeLogonIfFormValid(withAsciiDomain(username), password, false);
+    handleAttempt(
+      secondFactor
+        ? executeSecondFactorIfFormValid(withAsciiDomain(username), secondFactor.ticket, totpSecondFactor(code))
+        : executeLogonIfFormValid(withAsciiDomain(username), password, false),
+    );
+  };
+
+  // With the options of the passkey method of the latest reply, which hold the
+  // challenge the server expects to be answered.
+  const handlePasskeyClick = () => {
+    const method = secondFactor?.methods.find((m) => m.type === SecondFactorTypeWebAuthn);
+    if (!secondFactor || !method?.data) {
+      return;
+    }
+    handleAttempt(executePasskeySecondFactor(withAsciiDomain(username), secondFactor.ticket, method.data));
+  };
+
+  const handleAttempt = (logon: AppThunk<Promise<AttemptResult>>) => {
     dispatch(logon).then((response) => {
       if (response.success) {
         dispatch(advanceLogonFlow(response.success, nav));
@@ -234,6 +252,8 @@ function Login() {
   if (secondFactor) {
     return (
       <SecondFactor
+        methods={secondFactor.methods}
+        onPasskey={handlePasskeyClick}
         code={code}
         onCodeChange={handleChange("code", setCode)}
         onSubmit={handleNextClick}
