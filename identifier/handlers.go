@@ -20,6 +20,7 @@ package identifier
 import (
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -268,6 +269,12 @@ func (i *Identifier) handleLogon(rw http.ResponseWriter, req *http.Request) {
 
 		if logonedUser != nil {
 			response.SecondFactor, err = i.checkSecondFactor(req.Context(), logonedUser, r.SecondFactor, audience, ticket)
+			if errors.Is(err, ErrSecondFactorExpired) {
+				// Refused like an expired ticket, the web app asks for the
+				// password again.
+				i.logger.WithError(err).Debugln("identifier refused logon with expired second factor")
+				break
+			}
 			if err != nil {
 				i.logger.WithError(err).Errorln("identifier failed to check second factor")
 				i.ErrorPage(rw, http.StatusInternalServerError, "", "failed to logon")

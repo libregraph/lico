@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -40,14 +41,15 @@ import (
 )
 
 const (
-	testAlice       = "alice"
-	testAliceID     = "id-alice"
-	testBob         = "bob"
-	testPassword    = "secret"
-	testCode        = "123456"
-	testCookieName  = "__Secure-KKT"
-	testLogonState  = "test-state"
-	testLockedInput = "locked"
+	testAlice        = "alice"
+	testAliceID      = "id-alice"
+	testAliceSession = "session-alice"
+	testBob          = "bob"
+	testPassword     = "secret"
+	testCode         = "123456"
+	testCookieName   = "__Secure-KKT"
+	testLogonState   = "test-state"
+	testLockedInput  = "locked"
 )
 
 type secondFactorTestUser struct {
@@ -112,13 +114,16 @@ func (b *secondFactorTestBackend) Name() string { return "second-factor-test" }
 type secondFactorTestVerifier struct {
 	methodsErr error
 	verifyErr  error
+	requests   []SecondFactorRequest
 	calls      []string
 }
 
 var testWebAuthnData = []byte{0x00, 0xff, 0x10, '{', '}'}
 
-func (v *secondFactorTestVerifier) SecondFactorMethods(_ context.Context, userID, username string) ([]SecondFactorMethod, error) {
-	v.calls = append(v.calls, "methods:"+userID+"/"+username)
+func (v *secondFactorTestVerifier) SecondFactorMethods(_ context.Context, request *SecondFactorRequest) ([]SecondFactorMethod, error) {
+	username := request.Username
+	v.requests = append(v.requests, *request)
+	v.calls = append(v.calls, "methods:"+request.UserID+"/"+username)
 	if v.methodsErr != nil {
 		return nil, v.methodsErr
 	}
@@ -131,8 +136,10 @@ func (v *secondFactorTestVerifier) SecondFactorMethods(_ context.Context, userID
 	}, nil
 }
 
-func (v *secondFactorTestVerifier) VerifySecondFactor(_ context.Context, userID, username string, response *SecondFactorResponse) (SecondFactorResult, error) {
-	v.calls = append(v.calls, "verify:"+userID+"/"+username+"/"+response.Type+"/"+string(response.Value))
+func (v *secondFactorTestVerifier) VerifySecondFactor(_ context.Context, request *SecondFactorRequest, response *SecondFactorResponse) (SecondFactorResult, error) {
+	username := request.Username
+	v.requests = append(v.requests, *request)
+	v.calls = append(v.calls, "verify:"+request.UserID+"/"+username+"/"+response.Type+"/"+string(response.Value))
 	if v.verifyErr != nil {
 		return SecondFactorInvalid, v.verifyErr
 	}
@@ -409,11 +416,11 @@ func TestLogonWithoutSecondFactor(t *testing.T) {
 // the same result.
 type fixedSecondFactor SecondFactorResult
 
-func (fixedSecondFactor) SecondFactorMethods(context.Context, string, string) ([]SecondFactorMethod, error) {
+func (fixedSecondFactor) SecondFactorMethods(context.Context, *SecondFactorRequest) ([]SecondFactorMethod, error) {
 	return []SecondFactorMethod{{Type: SecondFactorTypeTOTP}}, nil
 }
 
-func (f fixedSecondFactor) VerifySecondFactor(context.Context, string, string, *SecondFactorResponse) (SecondFactorResult, error) {
+func (f fixedSecondFactor) VerifySecondFactor(context.Context, *SecondFactorRequest, *SecondFactorResponse) (SecondFactorResult, error) {
 	return SecondFactorResult(f), nil
 }
 
@@ -462,7 +469,7 @@ func TestLogonSecondFactorTicket(t *testing.T) {
 		if len(backend.destroyedSessions) != 0 {
 			t.Errorf("backend session destroyed: %v", backend.destroyedSessions)
 		}
-		if strings.Join(backend.refreshedSessions, ",") != "session-alice" {
+		if strings.Join(backend.refreshedSessions, ",") != testAliceSession {
 			t.Errorf("backend session not checked: %v", backend.refreshedSessions)
 		}
 	})
@@ -512,7 +519,7 @@ func TestLogonSecondFactorTicketRefused(t *testing.T) {
 	t.Run("when the backend session is gone", func(t *testing.T) {
 		i, backend := newSecondFactorTestIdentifier(t, &secondFactorTestVerifier{})
 		ticket := secondFactorTicketFor(t, i)
-		backend.destroyedSessions = append(backend.destroyedSessions, "session-alice")
+		backend.destroyedSessions = append(backend.destroyedSessions, testAliceSession)
 
 		res := secondFactorTestLogon(i, totp(testCode), testAlice, ticket, ModeLogonSecondFactorTicket)
 		defer res.Body.Close()
@@ -593,5 +600,58 @@ func TestLogonSecondFactorOfTheBackend(t *testing.T) {
 	defer res.Body.Close()
 	if !hasLogonCookie(res) {
 		t.Errorf("configured second factor does not take precedence over the backend")
+	}
+}
+
+func TestSecondFactorRequest(t *testing.T) {
+	verifier := &secondFactorTestVerifier{}
+	i, _ := newSecondFactorTestIdentifier(t, verifier)
+	ticket := secondFactorTicketFor(t, i)
+
+	res := secondFactorTestLogon(i, totp(testCode), testAlice, ticket, ModeLogonSecondFactorTicket)
+	defer res.Body.Close()
+	if !hasLogonCookie(res) {
+		t.Fatalf("logon with ticket and right code failed")
+	}
+
+	// The same request from the accepted password until the second factor was
+	// passed, so issued state can be bound to the backend session.
+	if len(verifier.requests) != 2 {
+		t.Fatalf("requests = %+v, want methods with the password and verify with the ticket", verifier.requests)
+	}
+	for _, request := range verifier.requests {
+		if request.UserID != testAliceID || request.Username != testAlice || request.SessionRef == nil || *request.SessionRef != testAliceSession || request.Audience != "" {
+			t.Errorf("request = %+v, want alice with her backend session", request)
+		}
+	}
+}
+
+// expiredSecondFactor offers a TOTP and finds the logon expired when a response
+// is checked.
+type expiredSecondFactor struct{}
+
+func (expiredSecondFactor) SecondFactorMethods(context.Context, *SecondFactorRequest) ([]SecondFactorMethod, error) {
+	return []SecondFactorMethod{{Type: SecondFactorTypeTOTP}}, nil
+}
+
+func (expiredSecondFactor) VerifySecondFactor(context.Context, *SecondFactorRequest, *SecondFactorResponse) (SecondFactorResult, error) {
+	return SecondFactorInvalid, fmt.Errorf("session of %s: %w", testAlice, ErrSecondFactorExpired)
+}
+
+func TestLogonSecondFactorExpired(t *testing.T) {
+	i, backend := newSecondFactorTestIdentifier(t, expiredSecondFactor{})
+	ticket := secondFactorTicketFor(t, i)
+
+	res := secondFactorTestLogon(i, totp(testCode), testAlice, ticket, ModeLogonSecondFactorTicket)
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusNoContent || hasLogonCookie(res) {
+		t.Errorf("status = %d, want a plain refusal like an expired ticket", res.StatusCode)
+	}
+	if res.Header.Get("Kopano-Konnect-State") != testLogonState {
+		t.Errorf("state not echoed on refused logon")
+	}
+	if len(backend.destroyedSessions) != 0 {
+		t.Errorf("expired backend session destroyed again: %v", backend.destroyedSessions)
 	}
 }

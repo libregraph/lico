@@ -106,7 +106,7 @@ type SecondFactor interface {
 	// SecondFactorMethods returns the methods the user can use. None means the
 	// user has no second factor and the password is sufficient. It is not
 	// called when the logon carries a response that was accepted.
-	SecondFactorMethods(ctx context.Context, userID, username string) ([]SecondFactorMethod, error)
+	SecondFactorMethods(ctx context.Context, request *SecondFactorRequest) ([]SecondFactorMethod, error)
 
 	// VerifySecondFactor checks a response for one of the methods. It is
 	// called before SecondFactorMethods, so a method can check its response
@@ -115,8 +115,27 @@ type SecondFactor interface {
 	// methods decide: a user without methods logs on with the password alone,
 	// a user with methods is asked again. A response of an unknown type or for
 	// a user without a second factor must not be reported as valid.
-	VerifySecondFactor(ctx context.Context, userID, username string, response *SecondFactorResponse) (SecondFactorResult, error)
+	VerifySecondFactor(ctx context.Context, request *SecondFactorRequest, response *SecondFactorResponse) (SecondFactorResult, error)
 }
+
+// SecondFactorRequest describes the logon a second factor is checked for. It
+// is the same for every call of one logon, from the accepted password until
+// the second factor was passed, so an implementation can bind issued state,
+// such as a WebAuthn challenge, to the session and know when it was passed.
+type SecondFactorRequest struct {
+	UserID   string
+	Username string
+	// SessionRef is the session the backend opened for the password, or nil.
+	SessionRef *string
+	// Audience is the validated client of the logon, empty when unknown.
+	Audience string
+}
+
+// ErrSecondFactorExpired is returned by a SecondFactor when the logon can no
+// longer pass its second factor, for example because the backend session
+// expired or was revoked. The logon is refused like one with an expired
+// ticket, so the web app asks for the password again, instead of failing.
+var ErrSecondFactorExpired = errors.New("second factor logon expired")
 
 // secondFactorTicketMaxAge is how long a ticket of a logon whose password was
 // accepted can be used to pass its second factor. Afterwards the password is
@@ -158,7 +177,13 @@ func (i *Identifier) checkSecondFactor(ctx context.Context, user *IdentifiedUser
 		return nil, nil
 	}
 
-	state, err := secondFactorState(ctx, secondFactor, user, response)
+	request := &SecondFactorRequest{
+		UserID:     user.Subject(),
+		Username:   user.Username(),
+		SessionRef: user.SessionRef(),
+		Audience:   clientID,
+	}
+	state, err := secondFactorState(ctx, secondFactor, request, response)
 	if err == nil && state != nil {
 		state.Ticket = ticket
 		if state.Ticket == "" {
@@ -166,7 +191,10 @@ func (i *Identifier) checkSecondFactor(ctx context.Context, user *IdentifiedUser
 		}
 	}
 	if err != nil {
-		i.destroyBackendSession(ctx, user)
+		if !errors.Is(err, ErrSecondFactorExpired) {
+			// An expired session is gone already.
+			i.destroyBackendSession(ctx, user)
+		}
 		return nil, err
 	}
 	return state, nil
@@ -181,10 +209,10 @@ func (i *Identifier) destroyBackendSession(ctx context.Context, user *Identified
 	}
 }
 
-func secondFactorState(ctx context.Context, secondFactor SecondFactor, user *IdentifiedUser, response *SecondFactorResponse) (*SecondFactorState, error) {
+func secondFactorState(ctx context.Context, secondFactor SecondFactor, request *SecondFactorRequest, response *SecondFactorResponse) (*SecondFactorState, error) {
 	result := SecondFactorRequired
 	if response != nil {
-		verified, err := secondFactor.VerifySecondFactor(ctx, user.Subject(), user.Username(), response)
+		verified, err := secondFactor.VerifySecondFactor(ctx, request, response)
 		if err != nil {
 			return nil, err
 		}
@@ -201,7 +229,7 @@ func secondFactorState(ctx context.Context, secondFactor SecondFactor, user *Ide
 
 	// Asked after a refused response as well, a method may need new state for
 	// the next attempt.
-	methods, err := secondFactor.SecondFactorMethods(ctx, user.Subject(), user.Username())
+	methods, err := secondFactor.SecondFactorMethods(ctx, request)
 	if err != nil || len(methods) == 0 {
 		// Without methods the user has no second factor, the password is
 		// sufficient.
