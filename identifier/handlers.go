@@ -272,7 +272,7 @@ func (i *Identifier) handleLogon(rw http.ResponseWriter, req *http.Request) {
 		}
 
 		if logonedUser != nil {
-			response.SecondFactor, err = i.checkSecondFactor(req.Context(), logonedUser, r.SecondFactor, audience, ticket)
+			response.SecondFactor, err = i.checkSecondFactor(req.Context(), logonedUser, r.SecondFactor, params[0], audience, ticket)
 			if errors.Is(err, ErrSecondFactorExpired) {
 				// Refused like an expired ticket, the web app asks for the
 				// password again.
