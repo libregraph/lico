@@ -218,6 +218,9 @@ case "${1}" in
 			if [ -n "$ldap_login_attribute" ]; then
 				export LDAP_LOGIN_ATTRIBUTE="$ldap_login_attribute"
 			fi
+			if [ -n "$ldap_login_attributes" ]; then
+				export LDAP_LOGIN_ATTRIBUTES="$ldap_login_attributes"
+			fi
 			if [ -n "$ldap_uuid_attribute" ]; then
 				export LDAP_UUID_ATTRIBUTE="$ldap_uuid_attribute"
 			fi

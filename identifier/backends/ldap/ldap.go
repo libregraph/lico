@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,11 +58,11 @@ type LDAPIdentifierBackend struct {
 	bindDN       string
 	bindPassword string
 
-	baseDN       string
-	scope        int
-	searchFilter string
-	getFilter    string
+	baseDN    string
+	scope     int
+	getFilter string
 
+	loginAttributes  []string
 	entryIDMapping   []string
 	attributeMapping ldapAttributeMapping
 	supportedScopes  []string
@@ -86,13 +87,16 @@ var ldapDefaultAttributeMapping = ldapAttributeMapping{
 	fmt.Sprintf("%s_type", AttributeUUID): AttributeValueTypeText,
 }
 
-func (m ldapAttributeMapping) attributes() []string {
-	attributes := make([]string, len(m)+1)
+func (b *LDAPIdentifierBackend) attributes() []string {
+	attributes := make([]string, 1, len(b.attributeMapping)+len(b.loginAttributes))
 	attributes[0] = AttributeDN
-	idx := 1
-	for _, attribute := range m {
-		attributes[idx] = attribute
-		idx++
+	for _, attribute := range b.attributeMapping {
+		attributes = append(attributes, attribute)
+	}
+	for _, attribute := range b.loginAttributes[1:] {
+		if !slices.Contains(attributes, attribute) {
+			attributes = append(attributes, attribute)
+		}
 	}
 
 	return attributes
@@ -210,7 +214,8 @@ func (u *ldapUser) RequiredScopes() []string {
 }
 
 // NewLDAPIdentifierBackend creates a new LDAPIdentifierBackend with the provided
-// parameters.
+// parameters. AttributeLogin can map to a comma-separated list of attributes.
+// The first supplies the username, the others are login aliases.
 func NewLDAPIdentifierBackend(
 	c *config.Config,
 	tlsConfig *tls.Config,
@@ -289,7 +294,14 @@ func NewLDAPIdentifierBackend(
 	}
 	c.Logger.WithField("filter", filter).Debugln("ldap identifier backend set filter")
 
-	loginAttribute := attributeMapping[AttributeLogin]
+	loginAttributes := strings.Split(attributeMapping[AttributeLogin], ",")
+	for i, attribute := range loginAttributes {
+		loginAttributes[i] = strings.TrimSpace(attribute)
+		if loginAttributes[i] == "" {
+			return nil, fmt.Errorf("ldap identifier backend login attribute must not be empty")
+		}
+	}
+	attributeMapping[AttributeLogin] = loginAttributes[0]
 
 	addr := uri.Host
 	isTLS := false
@@ -333,9 +345,9 @@ func NewLDAPIdentifierBackend(
 		bindPassword: bindPassword,
 		baseDN:       baseDN,
 		scope:        scope,
-		searchFilter: fmt.Sprintf("(&(%s)(%s=%%s))", filter, loginAttribute),
 		getFilter:    filter,
 
+		loginAttributes:  loginAttributes,
 		entryIDMapping:   entryIDMapping,
 		attributeMapping: attributeMapping,
 		supportedScopes:  supportedScopes,
@@ -364,11 +376,6 @@ func (b *LDAPIdentifierBackend) RunWithContext(ctx context.Context) error {
 // Logon implements the Backend interface, enabling Logon with user name and
 // password as provided. Requests are bound to the provided context.
 func (b *LDAPIdentifierBackend) Logon(ctx context.Context, audience, username, password string) (bool, *string, *string, backends.UserFromBackend, error) {
-	loginAttributeName := b.attributeMapping[AttributeLogin]
-	if loginAttributeName == "" {
-		return false, nil, nil, nil, fmt.Errorf("ldap identifier backend logon impossible as no login attribute is set")
-	}
-
 	l, err := b.connect(ctx)
 	if err != nil {
 		return false, nil, nil, nil, fmt.Errorf("ldap identifier backend logon connect error: %v", err)
@@ -376,16 +383,13 @@ func (b *LDAPIdentifierBackend) Logon(ctx context.Context, audience, username, p
 	defer l.Close()
 
 	// Search for the given username.
-	entry, err := b.searchUsername(l, username, b.attributeMapping.attributes())
+	entry, err := b.searchUsername(l, username)
 	switch {
 	case ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject):
 		return false, nil, nil, nil, nil
 	}
 	if err != nil {
 		return false, nil, nil, nil, fmt.Errorf("ldap identifier backend logon search error: %v", err)
-	}
-	if !strings.EqualFold(entry.GetEqualFoldAttributeValue(loginAttributeName), username) {
-		return false, nil, nil, nil, fmt.Errorf("ldap identifier backend logon search returned wrong user")
 	}
 
 	// Bind as the user to verify the password.
@@ -423,11 +427,6 @@ func (b *LDAPIdentifierBackend) Logon(ctx context.Context, audience, username, p
 // ResolveUserByUsername implements the Beckend interface, providing lookup for
 // user by providing the username. Requests are bound to the provided context.
 func (b *LDAPIdentifierBackend) ResolveUserByUsername(ctx context.Context, username string) (backends.UserFromBackend, error) {
-	loginAttributeName := b.attributeMapping[AttributeLogin]
-	if loginAttributeName == "" {
-		return nil, fmt.Errorf("ldap identifier backend resolve impossible as no login attribute is set")
-	}
-
 	l, err := b.connect(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("ldap identifier backend resolve connect error: %v", err)
@@ -435,16 +434,13 @@ func (b *LDAPIdentifierBackend) ResolveUserByUsername(ctx context.Context, usern
 	defer l.Close()
 
 	// Search for the given username.
-	entry, err := b.searchUsername(l, username, b.attributeMapping.attributes())
+	entry, err := b.searchUsername(l, username)
 	switch {
 	case ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject):
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("ldap identifier backend resolve search error: %v", err)
-	}
-	if !strings.EqualFold(entry.GetEqualFoldAttributeValue(loginAttributeName), username) {
-		return nil, fmt.Errorf("ldap identifier backend resolve search returned wrong user")
 	}
 
 	newEntryID := b.entryIDFromEntry(b.attributeMapping, entry)
@@ -467,7 +463,7 @@ func (b *LDAPIdentifierBackend) GetUser(ctx context.Context, entryID string, ses
 	}
 	defer l.Close()
 
-	entry, err := b.getUser(l, entryID, b.attributeMapping.attributes())
+	entry, err := b.getUser(l, entryID, b.attributes())
 	if err != nil {
 		return nil, fmt.Errorf("ldap identifier backend get user error: %v", err)
 	}
@@ -562,14 +558,14 @@ func (b *LDAPIdentifierBackend) connect(parentCtx context.Context) (*ldap.Conn, 
 	return l, nil
 }
 
-func (b *LDAPIdentifierBackend) searchUsername(l *ldap.Conn, username string, attributes []string) (*ldap.Entry, error) {
+func (b *LDAPIdentifierBackend) searchUsername(l ldap.Client, username string) (*ldap.Entry, error) {
 	base, filter := b.baseAndSearchFilterFromUsername(username)
-	// Search for the given username.
+	// Ask for two entries so we can reject a login shared by different users.
 	searchRequest := ldap.NewSearchRequest(
 		base,
-		b.scope, ldap.NeverDerefAliases, 1, b.timeout, false,
+		b.scope, ldap.NeverDerefAliases, 2, b.timeout, false,
 		filter,
-		attributes,
+		b.attributes(),
 		nil,
 	)
 	sr, err := l.Search(searchRequest)
@@ -577,17 +573,29 @@ func (b *LDAPIdentifierBackend) searchUsername(l *ldap.Conn, username string, at
 		return nil, err
 	}
 
-	switch len(sr.Entries) {
-	case 0:
-		// Nothing found.
+	if len(sr.Entries) == 0 {
 		return nil, ldap.NewError(ldap.LDAPResultNoSuchObject, err)
-	case 1:
-		// Exactly one found, success.
-		return sr.Entries[0], nil
-	default:
-		// Invalid when multiple matched.
+	}
+	if len(sr.Entries) > 1 {
 		return nil, fmt.Errorf("user too many entries returned")
 	}
+
+	entry := sr.Entries[0]
+	if entry.GetEqualFoldAttributeValue(b.loginAttributes[0]) == "" {
+		return nil, fmt.Errorf("user has no username")
+	}
+	for _, attribute := range b.loginAttributes {
+		for _, value := range entry.GetEqualFoldAttributeValues(attribute) {
+			if value != "" && strings.EqualFold(value, username) {
+				return entry, nil
+			}
+			// Single-attribute logins have always matched only the first value.
+			if len(b.loginAttributes) == 1 {
+				break
+			}
+		}
+	}
+	return nil, fmt.Errorf("search returned wrong user")
 }
 
 func (b *LDAPIdentifierBackend) getUser(l *ldap.Conn, entryID string, attributes []string) (*ldap.Entry, error) {
@@ -666,6 +674,18 @@ func (b *LDAPIdentifierBackend) baseAndGetFilterFromEntryID(entryID string) (str
 }
 
 func (b *LDAPIdentifierBackend) baseAndSearchFilterFromUsername(username string) (string, string) {
-	// Build search filter with username.
-	return b.baseDN, fmt.Sprintf(b.searchFilter, ldap.EscapeFilter(username))
+	escaped := ldap.EscapeFilter(username)
+	terms := make([]string, len(b.loginAttributes))
+	for i, attribute := range b.loginAttributes {
+		terms[i] = fmt.Sprintf("(%s=%s)", attribute, escaped)
+	}
+	login := strings.Join(terms, "")
+	if len(terms) > 1 {
+		login = "(|" + login + ")"
+	}
+	filter := b.getFilter
+	if !strings.HasPrefix(filter, "(") {
+		filter = "(" + filter + ")"
+	}
+	return b.baseDN, "(&" + filter + login + ")"
 }

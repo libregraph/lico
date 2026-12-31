@@ -42,6 +42,7 @@ import (
 
 const (
 	testAlice        = "alice"
+	testAliceEmail   = "alice@example.com"
 	testAliceID      = "id-alice"
 	testAliceSession = "session-alice"
 	testBob          = "bob"
@@ -72,6 +73,9 @@ type secondFactorTestBackend struct {
 }
 
 func (b *secondFactorTestBackend) Logon(_ context.Context, _, username, password string) (success bool, userID, sessionRef *string, user backends.UserFromBackend, err error) {
+	if username == testAliceEmail {
+		username = testAlice
+	}
 	if (username != testAlice && username != testBob) || password != testPassword {
 		return false, nil, nil, nil, nil
 	}
@@ -456,6 +460,24 @@ func secondFactorTicketFor(t *testing.T, i *Identifier) string {
 }
 
 func TestLogonSecondFactorTicket(t *testing.T) {
+	t.Run("the web app repeats the login alias", func(t *testing.T) {
+		i, _ := newSecondFactorTestIdentifier(t, &secondFactorTestVerifier{})
+		res := secondFactorTestLogon(i, nil, testAliceEmail, testPassword, ModeLogonUsernamePassword)
+		defer res.Body.Close()
+		state := readLogonResponse(t, res).SecondFactor
+		if state == nil || state.Ticket == "" {
+			t.Fatal("no ticket for the login alias")
+		}
+		if i.userFromSecondFactorTicket(t.Context(), state.Ticket, testBob, "") != nil {
+			t.Fatal("ticket accepted for another user")
+		}
+		res = secondFactorTestLogon(i, totp(testCode), testAliceEmail, state.Ticket, ModeLogonSecondFactorTicket)
+		defer res.Body.Close()
+		if !hasLogonCookie(res) || !readLogonResponse(t, res).Success {
+			t.Fatal("second factor failed for the login alias")
+		}
+	})
+
 	t.Run("the right code passes without the password", func(t *testing.T) {
 		i, backend := newSecondFactorTestIdentifier(t, &secondFactorTestVerifier{})
 		ticket := secondFactorTicketFor(t, i)

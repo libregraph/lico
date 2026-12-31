@@ -18,6 +18,7 @@
 package bsldap
 
 import (
+	"cmp"
 	"crypto/x509"
 	"fmt"
 	"io/ioutil"
@@ -71,7 +72,7 @@ func NewIdentityManager(bs bootstrap.Bootstrap) (identity.Manager, error) {
 
 	// Default LDAP attribute mappings.
 	attributeMapping := map[string]string{
-		ldap.AttributeLogin:                        os.Getenv("LDAP_LOGIN_ATTRIBUTE"),
+		ldap.AttributeLogin:                        cmp.Or(os.Getenv("LDAP_LOGIN_ATTRIBUTES"), os.Getenv("LDAP_LOGIN_ATTRIBUTE")),
 		ldap.AttributeEmail:                        os.Getenv("LDAP_EMAIL_ATTRIBUTE"),
 		ldap.AttributeName:                         os.Getenv("LDAP_NAME_ATTRIBUTE"),
 		ldap.AttributeFamilyName:                   os.Getenv("LDAP_FAMILY_NAME_ATTRIBUTE"),

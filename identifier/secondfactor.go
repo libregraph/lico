@@ -18,6 +18,7 @@
 package identifier
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -149,6 +150,7 @@ var secondFactorTicketAudience = jwt.Audience{"lico-second-factor-ticket"}
 // Claims of a second factor ticket, besides the registered ones.
 type secondFactorTicketClaims struct {
 	Username     string                 `json:"un"`
+	Login        string                 `json:"login,omitempty"`
 	ClientID     string                 `json:"cid,omitempty"`
 	SessionRef   *string                `json:"sid,omitempty"`
 	LockedScopes []string               `json:"lscp,omitempty"`
@@ -171,7 +173,7 @@ func (i *Identifier) secondFactor() SecondFactor {
 // new one for a logon with the password. The session the backend opened for
 // the password stays, the ticket refers to it. It is destroyed when the
 // second factor cannot be checked.
-func (i *Identifier) checkSecondFactor(ctx context.Context, user *IdentifiedUser, response *SecondFactorResponse, clientID, ticket string) (*SecondFactorState, error) {
+func (i *Identifier) checkSecondFactor(ctx context.Context, user *IdentifiedUser, response *SecondFactorResponse, login, clientID, ticket string) (*SecondFactorState, error) {
 	secondFactor := i.secondFactor()
 	if user == nil || secondFactor == nil {
 		return nil, nil
@@ -187,7 +189,7 @@ func (i *Identifier) checkSecondFactor(ctx context.Context, user *IdentifiedUser
 	if err == nil && state != nil {
 		state.Ticket = ticket
 		if state.Ticket == "" {
-			state.Ticket, err = i.newSecondFactorTicket(user, clientID)
+			state.Ticket, err = i.newSecondFactorTicket(user, login, clientID)
 		}
 	}
 	if err != nil {
@@ -245,7 +247,7 @@ func secondFactorState(ctx context.Context, secondFactor SecondFactor, request *
 // newSecondFactorTicket encrypts what the logon of the user needs after its
 // second factor was passed, the same way as the logon cookie, so the identifier
 // stays without state.
-func (i *Identifier) newSecondFactorTicket(user *IdentifiedUser, clientID string) (string, error) {
+func (i *Identifier) newSecondFactorTicket(user *IdentifiedUser, login, clientID string) (string, error) {
 	if i.encrypter == nil {
 		return "", errors.New("identifier has no encryption key for second factor tickets")
 	}
@@ -258,8 +260,14 @@ func (i *Identifier) newSecondFactorTicket(user *IdentifiedUser, clientID string
 		NotBefore: jwt.NewNumericDate(now),
 		Expiry:    jwt.NewNumericDate(now.Add(secondFactorTicketMaxAge)),
 	}
+	// The web app repeats the login it sent with the password, which may
+	// be an alias for the username returned by the backend.
+	if login == user.Username() {
+		login = ""
+	}
 	return jwt.Encrypted(i.encrypter).Claims(claims).Claims(&secondFactorTicketClaims{
 		Username:     user.Username(),
+		Login:        login,
 		ClientID:     clientID,
 		SessionRef:   user.SessionRef(),
 		LockedScopes: user.LockedScopes(),
@@ -271,7 +279,7 @@ func (i *Identifier) newSecondFactorTicket(user *IdentifiedUser, clientID string
 // username and client, or nil. The session of the backend has to be alive.
 func (i *Identifier) userFromSecondFactorTicket(ctx context.Context, ticket, username, clientID string) *IdentifiedUser {
 	subject, ticketClaims := i.readSecondFactorTicket(ticket)
-	if ticketClaims == nil || !strings.EqualFold(ticketClaims.Username, username) || ticketClaims.ClientID != clientID {
+	if ticketClaims == nil || !strings.EqualFold(cmp.Or(ticketClaims.Login, ticketClaims.Username), username) || ticketClaims.ClientID != clientID {
 		return nil
 	}
 	if ticketClaims.SessionRef != nil {

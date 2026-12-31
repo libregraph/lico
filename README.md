@@ -291,6 +291,12 @@ bin/licod serve --listen=127.0.0.1:8777 \
   ldap
 ```
 
+To let users sign in with either their username or their email address, set
+`LDAP_LOGIN_ATTRIBUTES=uid,mail`. The first attribute supplies the username
+Lico reports to clients, whichever value the user enters. Each login must
+match exactly one LDAP entry. If the list is unset or empty, Lico uses
+`LDAP_LOGIN_ATTRIBUTE` as before, defaulting to `uid`.
+
 ### Build Lico Docker image
 
 This project includes a `Dockerfile` which can be used to build a Docker
